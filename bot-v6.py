@@ -1117,6 +1117,24 @@ def _handle_message(msg):
         admin_settings["proof_channel"] = norm_channel(text) or ""; save_db(); user_states[chat_id] = "main"
         send_message(chat_id, f"{PEM['ok']} পেমেন্ট প্রুফ চ্যানেল: {admin_settings['proof_channel']}", reply_markup=getMainMenu(chat_id)); return
 
+    elif state.startswith("admin_awaiting_pw:"):
+        target = state.split(":")[1]
+        new_pw = text.strip()
+        if not new_pw:
+            send_message(chat_id, "❌ সঠিক পাসওয়ার্ড লিখুন!", reply_markup=getCancelMenu()); return
+        pw_dict = admin_settings.setdefault("passwords", {})
+        if target == "both":
+            pw_dict["tw"] = new_pw
+            pw_dict["ig"] = new_pw
+            pw_dict["fb"] = new_pw
+        else:
+            pw_dict[target] = new_pw
+        save_db()
+        user_states[chat_id] = "main"
+        t, kb = pw_panel()
+        send_message(chat_id, f"{PEM['ok']} পাসওয়ার্ড সফলভাবে আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
+        return
+
     elif state == "admin_awaiting_broadcast":
         cnt = 0
         for uid in list(users.keys()):
@@ -1522,6 +1540,15 @@ def _handle_callback(call):
         wd_process(w, data.startswith("wa:")); edit_message(chat_id, msg_id, wd_details(w, w["status"])); answer_callback(call["id"], "Done")
     elif data == "admin_password": t, kb = pw_panel(); send_message(chat_id, t, reply_markup=kb); answer_callback(call["id"])
     elif data.startswith("pw_set:"): send_message(chat_id, "নতুন পাসওয়ার্ড লিখুন:"); user_states[chat_id] = f"admin_awaiting_pw:{data.split(':')[1]}"; answer_callback(call["id"])
+    elif data == "pw_reset":
+        admin_settings["passwords"] = {}
+        save_db()
+        t, kb = pw_panel()
+        if msg_id:
+            edit_message(chat_id, msg_id, t, reply_markup=kb)
+        else:
+            send_message(chat_id, t, reply_markup=kb, auto=False)
+        answer_callback(call["id"], "ডিফল্ট পাসওয়ার্ড রিসেট হয়েছে!", show_alert=True)
     elif data == "admin_download_db": send_document(chat_id, DB_FILE); answer_callback(call["id"])
     elif data == "admin_upload_db": send_message(chat_id, "database.json ফাইলটি পাঠান:"); user_states[chat_id] = "admin_awaiting_db"; answer_callback(call["id"])
     elif data == "admin_back": delete_message(chat_id, msg_id); answer_callback(call["id"])
