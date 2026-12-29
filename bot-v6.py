@@ -1,1694 +1,2468 @@
-import base64
-import hashlib
-import hmac
-import io
-import logging
-import os
-import random
-import sqlite3
-import string
-import struct
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# ==========================================
+# Install requirements before running:
+# pip install requests   (pyotp and openpyxl are optional)
+# ==========================================
+
+import requests
 import time
-from datetime import datetime
-from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill
-from telegram import (
-    BotCommand,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    KeyboardButton,
-    MenuButtonCommands,
-    ReplyKeyboardMarkup,
-    Update,
-)
-from telegram.ext import (
-    Application,
-    CallbackQueryHandler,
-    CommandHandler,
-    ContextTypes,
-    MessageHandler,
-    filters,
-)
+import json
+import os
+try:
+    import pyotp
+except ImportError:          # built-in TOTP (RFC 6238) so the bot runs without the pyotp package
+    import hmac, hashlib, base64, struct
+
+    class _TOTP:
+        def __init__(self, key):
+            k = str(key).replace(" ", "").upper()
+            self.key = base64.b32decode(k + "=" * (-len(k) % 8))
+
+        def at(self, for_time, counter_offset=0):
+            counter = int(for_time) // 30 + counter_offset
+            h = hmac.new(self.key, struct.pack(">Q", counter), hashlib.sha1).digest()
+            o = h[-1] & 15
+            return str((struct.unpack(">I", h[o:o + 4])[0] & 0x7FFFFFFF) % 10 ** 6).zfill(6)
+
+        def now(self):
+            return self.at(time.time())
+
+    class pyotp:             # same name and API as the part of pyotp the bot uses
+        TOTP = _TOTP
+import uuid
+import csv
+import random
+import io
+import re
+import html
+import urllib.parse
+from datetime import datetime, timezone, timedelta
+try:
+    import openpyxl          # optional: Excel (.xlsx). Without it the bot uses CSV files.
+except Exception:
+    openpyxl = None
 
 # ==========================================
-# ১. কনফিগারেশন
+# Configuration
 # ==========================================
-BOT_TOKEN = "9016422567:AAHhM90CCZeYlqP8lIaPPRtM7MGowN6SveQ"
-ADMIN_IDS = [5644709171]  # একাধিক এডমিন থাকলে কমা দিয়ে লিখুন: [5644709171, 987654321]
-DB_PATH = "bot_data.db"
-USD_RATE = 133.0  # 1 USD = 133 BDT
+TOKEN = "9016422567:AAHhM90CCZeYlqP8lIaPPRtM7MGowN6SveQ"  # <-- Replace with your bot token
+ADMIN_ID = 5644709171          # <-- Replace with your Admin ID
 
-logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    level=logging.INFO,
-)
-logger = logging.getLogger(__name__)
+BASE_URL = f"https://api.telegram.org/bot{TOKEN}"
+DB_FILE = "database.json"
 
+tg_session = requests.Session()
 
-# ==========================================
-# ২. ডেটাবেস ও ইউটিলিটি হেল্পার
-# ==========================================
-def init_db():
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
+# Premium Emojis
+_PEM_BASE = {
+  "ok": '<tg-emoji emoji-id="6336942465328616971">✅</tg-emoji>',
+  "no": '<tg-emoji emoji-id="6052869226677410910">❌</tg-emoji>',
+  "smile": '<tg-emoji emoji-id="5866400713260666880">😊</tg-emoji>',
+  "rocket2": '<tg-emoji emoji-id="6140754445215999889">🚀</tg-emoji>',
+  "party": '<tg-emoji emoji-id="5461151367559141950">🎉</tg-emoji>',
+  "warn": '<tg-emoji emoji-id="6314510813214284503">⚠️</tg-emoji>',
+  "admin": '<tg-emoji emoji-id="6053063247530039664">⚙️</tg-emoji>',
+  "user": '<tg-emoji emoji-id="5352861489541714456">👤</tg-emoji>',
+  "money": '<tg-emoji emoji-id="6111799373434197692">💸</tg-emoji>',
+  "gift": '<tg-emoji emoji-id="6109561463544747928">🎁</tg-emoji>',
+  "msg": '<tg-emoji emoji-id="5337302974806922068">💬</tg-emoji>',
+  "cookie": '<tg-emoji emoji-id="6314402846326397461">🍪</tg-emoji>',
+  "rocket": '<tg-emoji emoji-id="5352597830089347330">🚀</tg-emoji>',
+  "target": '<tg-emoji emoji-id="6109432142079466939">🎯</tg-emoji>',
+  "pin": '<tg-emoji emoji-id="6111410240807245099">📌</tg-emoji>',
+  "hi": '<tg-emoji emoji-id="5353027129250453493">👋</tg-emoji>',
+  "add": '<tg-emoji emoji-id="6312260233171312151">➕</tg-emoji>',
+  "rem": '<tg-emoji emoji-id="6188343249791358585">➖</tg-emoji>',
+  "view": '<tg-emoji emoji-id="6188447235244562676">👀</tg-emoji>',
+  "key": '<tg-emoji emoji-id="5429405838345265327">🔐</tg-emoji>',
+  "ref": '<tg-emoji emoji-id="5420396762189831222">🎁</tg-emoji>',
+  "congrat": '<tg-emoji emoji-id="6314304203812510367">🎉</tg-emoji>',
+  "wait": '<tg-emoji emoji-id="6206118633370818254">⏳</tg-emoji>',
+  "bal": '<tg-emoji emoji-id="6312104703815590263">💰</tg-emoji>',
+  "wd": '<tg-emoji emoji-id="6053104294532487625">💸</tg-emoji>',
+  "pw": '<tg-emoji emoji-id="5429405838345265327">🔐</tg-emoji>',
+  "ctl": '<tg-emoji emoji-id="5408854183610688918">📊</tg-emoji>',
+  "jd": '<tg-emoji emoji-id="6235375710073000908">📅</tg-emoji>',
+  "tut": '<tg-emoji emoji-id="5278611117130653414">▶️</tg-emoji>',
+  "earn": '<tg-emoji emoji-id="6186175669991379791">🤑</tg-emoji>',
+  "bell": '<tg-emoji emoji-id="6260082445018731350">🔔</tg-emoji>',
+  "crown": '<tg-emoji emoji-id="6183661284467152997">👑</tg-emoji>',
+  "gear": '<tg-emoji emoji-id="6053063247530039664">⚙️</tg-emoji>',
+  "group": '<tg-emoji emoji-id="6233527959307688784">👥</tg-emoji>',
+  "check": '<tg-emoji emoji-id="6336942465328616971">✅</tg-emoji>',
+  "join": '<tg-emoji emoji-id="5352597830089347330">➡️</tg-emoji>',
+  "ig": '<tg-emoji emoji-id="5281024850096301559">📸</tg-emoji>',
+  "fb": '<tg-emoji emoji-id="6235748783817234507">📘</tg-emoji>',
+  "ban": '<tg-emoji emoji-id="6120639807698767375">🚫</tg-emoji>'
+}
 
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            user_id INTEGER PRIMARY KEY,
-            username TEXT,
-            full_name TEXT,
-            balance REAL DEFAULT 0.0,
-            referred_by INTEGER,
-            refer_count INTEGER DEFAULT 0,
-            refer_bonus_paid INTEGER DEFAULT 0,
-            is_verified INTEGER DEFAULT 0,
-            is_banned INTEGER DEFAULT 0,
-            lang TEXT DEFAULT 'bn',
-            joined_at TEXT
-        )
-    """)
+class _PemDict(dict):
+    def __getitem__(self, k):
+        if k in ("ig", "fb"):
+            return em_tag(k)
+        return dict.__getitem__(self, k)
 
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS settings (
-            key TEXT PRIMARY KEY,
-            value TEXT
-        )
-    """)
+PEM = _PemDict(_PEM_BASE)
 
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS payment_methods (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT UNIQUE NOT NULL
-        )
-    """)
+# Databases
+users = {}
+submissions = []
+withdrawals = []
+rates = {"ig_2fa": 3.00, "fb_cookies": 4.50}
+admin_settings = {
+    "supportUrl": "",
+    "wd": {},
+    "newUserGuide": {"type": "text", "text": "কীভাবে কাজ করবেন তা জানতে আমাদের গাইড পড়ুন।"},
+    "igGuide": {"type": "text", "text": "Instagram এর কাজ করার নিয়ম এখানে থাকবে।"},
+    "fbGuide": {"type": "text", "text": "Facebook এর কাজ করার নিয়ম এখানে থাকবে।"},
+    "referralTasksRequired": 5,
+    "referralBonusAmount": 10.0,
+    "refFixOn": True,
+    "refPctOn": False,
+    "refPct": 10.0,
+    "join_channels": [],
+    "support_links": [],
+    "buttons": {},
+    "passwords": {}
+}
+bot_username = "EasyIncomeX_bot"
+bot_id = None
 
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS account_submissions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER,
-            platform TEXT,
-            task_type TEXT DEFAULT 'normal',
-            account_username TEXT,
-            account_password TEXT,
-            two_fa_key TEXT DEFAULT '',
-            two_fa_code TEXT DEFAULT '',
-            cookies_data TEXT DEFAULT '',
-            reward REAL DEFAULT 0.0,
-            status TEXT DEFAULT 'pending',
-            created_at TEXT
-        )
-    """)
+user_states = {}
+user_current_task = {}
+user_temp_data = {}
 
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS withdrawals (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER,
-            method TEXT,
-            account_number TEXT,
-            amount REAL,
-            status TEXT DEFAULT 'pending',
-            created_at TEXT
-        )
-    """)
-
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS products (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            price REAL NOT NULL,
-            description TEXT DEFAULT '',
-            stock INTEGER DEFAULT 0,
-            is_active INTEGER DEFAULT 1,
-            created_at TEXT
-        )
-    """)
-
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS product_orders (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER,
-            product_id INTEGER,
-            product_name TEXT,
-            price REAL,
-            status TEXT DEFAULT 'pending',
-            delivery_note TEXT DEFAULT '',
-            created_at TEXT
-        )
-    """)
-
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS sub_tasks (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            platform TEXT NOT NULL,
-            title TEXT NOT NULL,
-            rate_bdt REAL NOT NULL,
-            rate_usd REAL DEFAULT 0.0,
-            task_mode TEXT DEFAULT 'auto_2fa_cook',
-            tutorial_link TEXT DEFAULT 'https://t.me/AdminSupport',
-            is_active INTEGER DEFAULT 1
-        )
-    """)
-
-    # পুরনো DB সেফলি আপডেট করা
-    for alter_sql in [
-        "ALTER TABLE users ADD COLUMN is_banned INTEGER DEFAULT 0",
-        "ALTER TABLE account_submissions ADD COLUMN task_type TEXT DEFAULT 'normal'",
-        "ALTER TABLE account_submissions ADD COLUMN two_fa_key TEXT DEFAULT ''",
-        "ALTER TABLE account_submissions ADD COLUMN two_fa_code TEXT DEFAULT ''",
-        "ALTER TABLE account_submissions ADD COLUMN cookies_data TEXT DEFAULT ''",
-        "ALTER TABLE account_submissions ADD COLUMN reward REAL DEFAULT 0.0",
-    ]:
+def load_db():
+    global users, submissions, withdrawals, rates, admin_settings
+    if os.path.exists(DB_FILE):
         try:
-            cur.execute(alter_sql)
-        except sqlite3.OperationalError:
+            with open(DB_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                users = {int(k): v for k, v in data.get("users", {}).items()}
+                submissions = data.get("submissions", [])
+                withdrawals = data.get("withdrawals", [])
+                rates = data.get("rates", rates)
+                admin_settings = data.get("admin_settings", admin_settings)
+                if "referralTasksRequired" not in admin_settings:
+                    admin_settings["referralTasksRequired"] = 5
+                if "referralBonusAmount" not in admin_settings:
+                    admin_settings["referralBonusAmount"] = 10.0
+                if "admins" not in admin_settings:
+                    admin_settings["admins"] = []
+                if "must_join_channel" not in admin_settings:
+                    admin_settings["must_join_channel"] = ""
+                if "join_channels" not in admin_settings:
+                    admin_settings["join_channels"] = [c for c in [admin_settings.get("must_join_channel", "")] if c]
+                if "support_links" not in admin_settings:
+                    admin_settings["support_links"] = [u for u in [admin_settings.get("supportUrl", "")] if u]
+                if "wd" not in admin_settings:
+                    admin_settings["wd"] = {}
+                if "buttons" not in admin_settings:
+                    admin_settings["buttons"] = {}
+                if not isinstance(admin_settings.get("passwords"), dict):
+                    admin_settings["passwords"] = {}
+                if "supportUrl" not in admin_settings:
+                    admin_settings["supportUrl"] = ""
+                if "igGuide" not in admin_settings:
+                    admin_settings["igGuide"] = {"type": "text", "text": "Instagram এর কাজ করার নিয়ম এখানে থাকবে।"}
+                if "fbGuide" not in admin_settings:
+                    admin_settings["fbGuide"] = {"type": "text", "text": "Facebook এর কাজ করার নিয়ম এখানে থাকবে।"}
+        except:
             pass
 
-    defaults = [
-        ("refer_bonus", "5.0"),
-        ("refer_lock", "1"),
-        ("support_contact", "@AdminSupport"),
-        ("tutorial_url", "https://t.me/AdminSupport"),
-        ("channel_url", "https://t.me/AdminSupport"),
-        ("proof_channel", ""),
-        ("maintenance_mode", "0"),
-        ("min_withdraw", "50.0"),
-    ]
-    for k, v in defaults:
-        cur.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
+def save_db():
+    data = {
+        "users": {str(k): v for k, v in users.items()},
+        "submissions": submissions,
+        "withdrawals": withdrawals,
+        "rates": rates,
+        "admin_settings": admin_settings
+    }
+    try:
+        with open(DB_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=4)
+    except:
+        pass
 
-    for method in ["বিকাশ", "নগদ"]:
-        cur.execute("INSERT OR IGNORE INTO payment_methods (name) VALUES (?)", (method,))
+def is_admin(chat_id):
+    if str(chat_id) == str(ADMIN_ID): return True
+    return int(chat_id) in admin_settings.get("admins", [])
 
-    cur.execute("SELECT COUNT(*) FROM sub_tasks")
-    if cur.fetchone()[0] == 0:
-        default_subtasks = [
-            ("Twitter", "Twitter 2FA+Cook", 5.70, 0.043, "auto_2fa_cook", "https://t.me/AdminSupport"),
-            ("Gmail", "Gmail Fresh Account", 8.00, 0.065, "normal", "https://t.me/AdminSupport"),
-            ("Instagram", "Instagram 2FA+Cook", 6.50, 0.052, "auto_2fa_cook", "https://t.me/AdminSupport"),
-        ]
-        cur.executemany(
-            """
-            INSERT INTO sub_tasks (platform, title, rate_bdt, rate_usd, task_mode, tutorial_link)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            default_subtasks,
-        )
+def _items(key, default):
+    out = []
+    for i, it in enumerate(admin_settings.get(key) or []):
+        if isinstance(it, str):
+            it = {"name": f"{default} {i + 1}", "v": it}
+        out.append(it)
+    admin_settings[key] = out
+    return out
 
-    conn.commit()
-    conn.close()
+def join_channel_items():
+    return _items("join_channels", "Channel")
 
+def join_channels():
+    return [x["v"] for x in join_channel_items()]
 
-def generate_pending_excel() -> tuple[io.BytesIO | None, int]:
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    rows = cur.execute(
-        """
-        SELECT id, user_id, platform, task_type, account_username, account_password,
-               two_fa_key, two_fa_code, cookies_data, reward, status, created_at
-        FROM account_submissions
-        WHERE status = 'pending'
-        ORDER BY id ASC
-        """
-    ).fetchall()
-    conn.close()
+def support_items():
+    return _items("support_links", "Support")
 
-    if not rows:
-        return None, 0
+def support_links():
+    return [x["v"] for x in support_items()]
 
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Pending Accounts"
+def check_force_sub(chat_id):
+    chans = join_channels()
+    if not chans or is_admin(chat_id):
+        return True
+    for channel in chans:
+        res = api_call("getChatMember", {"chat_id": channel, "user_id": chat_id})
+        if not res.get("ok"):
+            return False
+        if res["result"].get("status") not in ["member", "administrator", "creator"]:
+            return False
+    return True
 
-    headers = [
-        "Submission ID", "User ID", "Platform/Task", "Task Type",
-        "Username", "Password", "2FA Key", "2FA Code",
-        "Cookies", "Reward (BDT)", "Status", "Submitted At",
-    ]
-    ws.append(headers)
+def ask_force_sub(chat_id):
+    kb = [[{"text": x["name"], "url": f"https://t.me/{x['v'].replace('@', '')}", "icon_custom_emoji_id": "5352597830089347330", "style": "primary"}] for x in join_channel_items()]
+    kb.append([{"text": "Joined", "callback_data": "check_sub", "icon_custom_emoji_id": "6336942465328616971", "style": "success"}])
+    send_message(chat_id, f"{PEM['warn']} <b>Must Join Channel!</b>\nYou must join our channel to use this bot.", reply_markup={"inline_keyboard": kb})
 
-    header_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
-    header_font = Font(color="FFFFFF", bold=True)
-    for cell in ws[1]:
-        cell.fill = header_fill
-        cell.font = header_font
+def join_date(u):
+    ts = (u or {}).get("joinedAt")
+    if not ts:
+        return "N/A"
+    return datetime.fromtimestamp(ts, timezone(timedelta(hours=6))).strftime("%d-%m-%Y")
 
-    for r in rows:
-        ws.append(list(r))
+def init_user(chat_id, username, first_name, referrer_id=None):
+    if chat_id not in users:
+        ref = None
+        if referrer_id and referrer_id.isdigit():
+            ref_int = int(referrer_id)
+            if ref_int != chat_id:
+                ref = ref_int
+        users[chat_id] = {
+            "id": chat_id,
+            "username": username,
+            "first_name": first_name,
+            "balance": 0.0,
+            "totalEarned": 0.0,
+            "joinedAt": time.time(),
+            "referredBy": ref,
+            "referralBonusPaid": False
+        }
+        save_db()
+    else:
+        updated = False
+        if users[chat_id].get("username") != username:
+            users[chat_id]["username"] = username
+            updated = True
+        if users[chat_id].get("first_name") != first_name:
+            users[chat_id]["first_name"] = first_name
+            updated = True
+        if updated:
+            save_db()
 
-    for col in ws.columns:
-        max_len = 0
-        col_letter = col[0].column_letter
-        for cell in col:
-            val_str = str(cell.value or "")
-            if len(val_str) > max_len:
-                max_len = len(val_str)
-        ws.column_dimensions[col_letter].width = min(max_len + 3, 45)
+# --- API Methods ---
+def api_call(method, payload=None):
+    url = f"{BASE_URL}/{method}"
+    try:
+        if payload:
+            res = tg_session.post(url, json=payload, timeout=60)
+        else:
+            res = tg_session.get(url, timeout=60)
+        return res.json()
+    except Exception:
+        return {}
 
-    buffer = io.BytesIO()
-    wb.save(buffer)
-    buffer.seek(0)
-    return buffer, len(rows)
+_EMO_MAP = None
+_TAG_RE = re.compile(r'(<tg-emoji[^>]*>.*?</tg-emoji>)', re.S)
 
+def premiumize(text):
+    """Plain emoji -> premium emoji (only the ones we know an ID for); tags already present are left alone."""
+    global _EMO_MAP
+    if _EMO_MAP is None:
+        _EMO_MAP = {}
+        for v in _PEM_BASE.values():
+            m_ = re.search(r'emoji-id="(\d+)">(.+?)</tg-emoji>', v)
+            if m_:
+                _EMO_MAP.setdefault(m_.group(2), m_.group(1))
+    parts = _TAG_RE.split(text)
+    for i in range(0, len(parts), 2):
+        for ch, eid in _EMO_MAP.items():
+            if ch in parts[i]:
+                parts[i] = parts[i].replace(ch, f'<tg-emoji emoji-id="{eid}">{ch}</tg-emoji>')
+    return "".join(parts)
 
-def is_duplicate_submission(two_fa_key: str = "", cookies_data: str = "") -> bool:
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    if two_fa_key:
-        cur.execute("SELECT id FROM account_submissions WHERE two_fa_key = ?", (two_fa_key,))
-        if cur.fetchone():
-            conn.close()
-            return True
-    if cookies_data:
-        cur.execute("SELECT id FROM account_submissions WHERE cookies_data = ?", (cookies_data,))
-        if cur.fetchone():
-            conn.close()
-            return True
-    conn.close()
+def prep_text(text, auto=True):
+    text = premiumize(text or "")
+    if auto:
+        out = []
+        for ln in text.split("\n"):
+            vis = re.sub(r"<[^>]+>", "", ln).strip()
+            if (len(vis) > 2 and "<tg-emoji" not in ln and not set(vis) <= set("─━-=_ ")
+                    and not ln.lstrip().startswith(("<code>", "<pre>", "http"))):
+                ln = PEM["pin"] + " " + re.sub(r"^(\s*)[•\-]\s+", r"\1", ln)
+            out.append(ln)
+        text = "\n".join(out)
+    return text
+
+def send_message(chat_id, text, reply_markup=None, parse_mode="HTML", auto=True):
+    if parse_mode == "HTML":
+        text = prep_text(text, auto)
+    payload = {"chat_id": chat_id, "text": text, "parse_mode": parse_mode, "disable_web_page_preview": True}
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    return api_call("sendMessage", payload)
+
+def send_document(chat_id, document_path):
+    url = f"{BASE_URL}/sendDocument"
+    try:
+        with open(document_path, "rb") as f:
+            res = tg_session.post(url, data={"chat_id": chat_id}, files={"document": f}, timeout=60)
+        return res.json()
+    except Exception:
+        return {}
+
+def download_file(file_id, save_path):
+    res = api_call("getFile", {"file_id": file_id})
+    if res.get("ok"):
+        file_path = res["result"].get("file_path")
+        url = f"https://api.telegram.org/file/bot{TOKEN}/{file_path}"
+        try:
+            r = tg_session.get(url, timeout=60)
+            if r.status_code == 200:
+                with open(save_path, "wb") as f:
+                    f.write(r.content)
+                return True
+        except Exception:
+            pass
     return False
 
+def get_file_bytes(file_id):
+    res = api_call("getFile", {"file_id": file_id})
+    if res.get("ok"):
+        try:
+            r = tg_session.get(f"https://api.telegram.org/file/bot{TOKEN}/{res['result'].get('file_path')}", timeout=60)
+            if r.status_code == 200:
+                return r.content
+        except Exception:
+            pass
+    return None
 
-def is_user_banned(user_id: int) -> bool:
-    if is_admin(user_id):
-        return False
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute("SELECT is_banned FROM users WHERE user_id = ?", (user_id,))
-    row = cur.fetchone()
-    conn.close()
-    return bool(row and row[0] == 1)
+def send_document_bytes(chat_id, data, filename, caption=""):
+    try:
+        res = tg_session.post(f"{BASE_URL}/sendDocument", data={"chat_id": chat_id, "caption": caption},
+                              files={"document": (filename, data)}, timeout=60)
+        return res.json()
+    except Exception:
+        return {}
+
+def edit_message(chat_id, message_id, text, reply_markup=None, parse_mode="HTML"):
+    if message_id is None:
+        return send_message(chat_id, text, reply_markup=reply_markup, parse_mode=parse_mode)
+    if parse_mode == "HTML":
+        text = prep_text(text)
+    payload = {"chat_id": chat_id, "message_id": message_id, "text": text, "parse_mode": parse_mode, "disable_web_page_preview": True}
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    return api_call("editMessageText", payload)
+
+def delete_message(chat_id, message_id):
+    if message_id is None:
+        return {}
+    return api_call("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+
+def answer_callback(callback_id, text="", show_alert=False):
+    if callback_id is None:
+        return
+    api_call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text, "show_alert": show_alert})
+
+# --- Customizable buttons (admin: Customize) ---
+BTN_DEF = {
+    'work':        ("Work", "5197269100878907942", "primary"),
+    'work_inline': ("Work", "5197269100878907942", "primary"),
+    'balance':     ("Balance", "6312104703815590263", "success"),
+    'withdraw':    ("Withdraw", "6053104294532487625", "primary"),
+    'referrals':   ("My Referrals", "5420396762189831222", "success"),
+    'support':     ("Support", "5337302974806922068", "primary"),
+    'newuser':     ("Tutorial", "6314426086394436542", "primary"),
+    'admin_panel': ("Admin Panel", "6053063247530039664", "danger"),
+    'ig_task':     ("Instagram 2FA", "5281024850096301559", "success"),
+    'fb_task':     ("Facebook Cookies", "6235748783817234507", "success"),
+    'set2fa':      ("Set 2FA", "5429405838345265327", "success"),
+    'send_uid':    ("Send UID", "5353001161878182134", "success"),
+    'howto':       ("Task Tutorial", "5278611117130653414", "primary"),
+    'done':        ("Account Done", "6336942465328616971", "success"),
+    'cancel':      ("Cancel", "6052869226677410910", "danger"),
+    'back':        ("Back", "6109360506319935223", "primary"),
+}
+STYLE_NAMES = {"primary": "Blue", "success": "Green", "danger": "Red", "default": "Default (grey)"}
 
 
-def generate_random_username(platform: str) -> str:
-    first_parts = [
-        "james", "alex", "david", "nurmomin", "lucas", "noah",
-        "liam", "ethan", "mason", "logan", "ryan", "aris", "farhan",
+MAIN_KEYS = ("work", "balance", "withdraw", "referrals", "support", "newuser")
+TOGGLE_KEYS = MAIN_KEYS + ("work_inline", "fb_task", "ig_task", "howto")      # all others are required for the bot to keep working
+
+def btn_on(key):
+    return key not in TOGGLE_KEYS or (admin_settings.get("buttons") or {}).get(key, {}).get("on", True) is not False
+
+def btn_over(key):
+    return (admin_settings.get("buttons") or {}).get(key, {})
+
+
+def btn_label(key):
+    return btn_over(key).get("text") or BTN_DEF[key][0]
+
+
+EM_DEF = {
+    'em_fb': ("Facebook emoji (in messages)", "6235748783817234507", "📘"),
+    'em_ig': ("Instagram emoji (in messages)", "5281024850096301559", "📸"),
+}
+
+def em_premium(name):
+    o = btn_over("em_" + name)
+    return o["emoji"] if "emoji" in o else EM_DEF["em_" + name][1]
+
+def em_tag(name):
+    pr = em_premium(name)
+    if pr:
+        return f'<tg-emoji emoji-id="{pr}">{EM_DEF["em_" + name][2]}</tg-emoji>'
+    return btn_over("em_" + name).get("plain", "")
+
+def btn_emoji(key):
+    o = btn_over(key)
+    if "emoji" in o:
+        return o["emoji"]
+    if key in ("fb_task", "ig_task"):
+        return em_premium("fb" if key == "fb_task" else "ig")
+    return BTN_DEF[key][1]
+
+def btn_plain(key):
+    o = btn_over(key)
+    if "plain" in o:
+        return o["plain"]
+    if key in ("fb_task", "ig_task") and "emoji" not in o:
+        return btn_over("em_fb" if key == "fb_task" else "em_ig").get("plain", "")
+    return ""
+
+def btn_style(key):
+    o = btn_over(key)
+    return o["style"] if "style" in o else BTN_DEF[key][2]
+
+def B(key, suffix=""):
+    d = {"text": btn_label(key) + suffix}
+    e, s_, pl = btn_emoji(key), btn_style(key), btn_plain(key)
+    if e:
+        d["icon_custom_emoji_id"] = e
+    elif pl:
+        d["text"] = pl + " " + d["text"]
+    if s_ and s_ != "default":
+        d["style"] = s_
+    return d
+
+def _nrm(t):
+    return re.sub(r"^[^\w]+", "", (t or "").strip())
+
+LEGACY_LABEL = {"newuser": ("New User",), "howto": ("কিভাবে কাজ করব",)}
+
+def is_btn(text, key, suffix=""):
+    return _nrm(text) in (_nrm(btn_label(key) + suffix), _nrm(BTN_DEF[key][0] + suffix)) + tuple(_nrm(x + suffix) for x in LEGACY_LABEL.get(key, ()))
+
+LEGACY_TASK = {"fb_task": ("FB Cookies", "Facebook"), "ig_task": ("Instagram",)}
+
+def is_task(text, key):
+    n = _nrm(text)
+    for lab in (btn_label(key), BTN_DEF[key][0]) + LEGACY_TASK[key]:
+        if n.startswith(_nrm(lab) + " ("):
+            return True
+    return False
+
+def ig_suffix():
+    return f" (৳{rates['ig_2fa']:.2f})"
+
+
+def fb_suffix():
+    return f" (৳{rates['fb_cookies']:.2f})"
+
+
+# --- Keyboards ---
+
+ADMIN_MODE = {}      # chat_id -> 'home' | 'tut'   (admin opened the Admin Panel reply keyboard)
+
+def getMainMenu(chat_id=None):
+    if chat_id is not None and chat_id in ADMIN_MODE and is_admin(chat_id):
+        return getAdminReplyMenu(chat_id)
+    flat = [B(k) for k in MAIN_KEYS if btn_on(k)]
+    kb = [flat[i:i + 2] for i in range(0, len(flat), 2)]
+    if chat_id is not None and is_admin(chat_id):
+        kb.append([B("admin_panel")])
+    return {"keyboard": kb, "resize_keyboard": True}
+
+def getWorkMenu():
+    kb = []
+    if btn_on("fb_task"): kb.append([B("fb_task", fb_suffix())])
+    if btn_on("ig_task"): kb.append([B("ig_task", ig_suffix())])
+    kb.append([B("back")])
+    return {"keyboard": kb, "resize_keyboard": True}
+
+def guide_set(key):
+    g_ = (admin_settings.get(key) or {})
+    if g_.get("type") == "text":
+        t_ = (g_.get("text") or "").strip()
+        return bool(t_) and "এখানে থাকবে" not in t_ and "এখানে" not in t_[-25:] and not t_.endswith("থাকবে।")
+    return bool(g_)
+
+def done_em():
+    i = btn_emoji("done")
+    return f'<tg-emoji emoji-id="{i}">✅</tg-emoji>' if i else PEM["ok"]
+
+def getIgActionMenu():
+    return {"keyboard": [[B("set2fa")], [B("cancel")] + ([B("howto")] if btn_on("howto") and guide_set("igGuide") else [])], "resize_keyboard": True}
+
+def getFbActionMenu():
+    return {"keyboard": [[B("send_uid")], [B("cancel")] + ([B("howto")] if btn_on("howto") and guide_set("fbGuide") else [])], "resize_keyboard": True}
+
+def getDoneMenu():
+    return {"keyboard": [[B("done")], [B("cancel")]], "resize_keyboard": True}
+
+def getCancelMenu():
+    return {"keyboard": [[B("cancel")]], "resize_keyboard": True}
+
+ICON_BY_TEXT = {"Delete": "6188343249791358585", "Reset": "6188343249791358585", "Rename": "6260111633616475361", "Edit": "6260111633616475361",
+                "Emoji": "6314324085216123641", "Color": "6314128625549450770", "Blue": "6314128625549450770", "Green": "6314128625549450770",
+                "Red": "6314128625549450770", "Default (grey)": "6314128625549450770"}
+
+def ib(text, cb, icon=None, style="primary"):
+    d = {"text": text, "callback_data": cb, "style": style}
+    d["icon_custom_emoji_id"] = icon or ICON_BY_TEXT.get(text, "6260111633616475361")
+    return d
+
+def ab(text, icon, style="primary"):
+    return {"text": text, "icon_custom_emoji_id": icon, "style": style}
+
+ADMIN_LABELS = {
+    "Status": "admin_users", "User Status": "admin_users", "Users List": "admin_users", "User Search": "admin_usersearch", "Broadcast": "admin_broadcast", "Control Panel": "admin_cp", "Set Rates": "admin_set_rates",
+    "Support Link": "admin_support", "Join Channel": "admin_channel", "Withdraw Methods": "admin_withdraw_methods", "Pending Withdraw": "admin_pending_wd", "Tutorial Settings": "__tutorial",
+    "Set IG Guide": "admin_set_ig_guide", "Set FB Guide": "admin_set_fb_guide", "Referral Settings": "admin_ref_settings", "Password Settings": "admin_password",
+    "Customize": "admin_customize", "Download DB": "admin_download_db", "Upload DB": "admin_upload_db", "Manage Admins": "owner_manage_admins",
+    "FB New User Video": "admin_set_nu_fb", "IG New User Video": "admin_set_nu_ig", "FB Work Video": "admin_set_fb_guide", "IG Work Video": "admin_set_ig_guide", "Back to Admin": "__home", "Main Menu": "__main",
+}
+
+def getAdminReplyMenu(chat_id):
+    if ADMIN_MODE.get(chat_id) == "tut":
+        return {"keyboard": [[ab("FB New User Video", em_premium("fb")), ab("IG New User Video", em_premium("ig"))],
+                             [ab("FB Work Video", em_premium("fb"), "success"), ab("IG Work Video", em_premium("ig"), "success")],
+                             [ab("Back to Admin", "6109360506319935223", "danger")]], "resize_keyboard": True}
+    kb = [
+        [ab("Status", "5352861489541714456"), ab("User Search", "5353032893096567467", "success")],
+        [ab("Broadcast", "5337302974806922068", "success")],
+        [ab("Control Panel", "5408854183610688918", "success"), ab("Set Rates", "5420155432272438703")],
+        [ab("Support Link", "5337302974806922068"), ab("Join Channel", "6260265754222924781")],
+        [ab("Pending Withdraw", "6206118633370818254", "success"), ab("Withdraw Methods", "6111799373434197692")],
+        [ab("Tutorial Settings", "5353027129250453493", "success"), ab("Password Settings", "5429405838345265327", "success")],
+        [ab("Referral Settings", "6053063247530039664", "success"), ab("Customize", "6053063247530039664", "success")],
+        [ab("Download DB", "5352721946054268944"), ab("Upload DB", "5352721946054268944")],
     ]
-    mid_parts = ["ceie", "khan", "pro", "dev", "bd", "max", "star", "zone", "hub"]
-    num = random.randint(10, 99)
-    return f"{random.choice(first_parts)}{random.choice(mid_parts)}{num}"
+    if str(chat_id) == str(ADMIN_ID):
+        kb.append([ab("Manage Admins", "6053063247530039664", "danger")])
+    kb.append([ab("Main Menu", "6109360506319935223", "danger")])
+    return {"keyboard": kb, "resize_keyboard": True}
 
-
-def generate_random_password() -> str:
-    words = ["Nurmomin", "Future", "Master", "Secure", "Hunter", "Alpha", "Tiger", "Power"]
-    symbols = ["@", "#", "$", "&"]
-    num = random.randint(10, 99)
-    return f"{random.choice(words)}{random.choice(symbols)}{num}"
-
-
-def generate_totp_code(secret: str, period: int = 30, digits: int = 6) -> str:
-    cleaned = "".join(secret.upper().split())
-    padding = "=" * ((8 - len(cleaned) % 8) % 8)
-    try:
-        key = base64.b32decode(cleaned + padding, casefold=True)
-        counter = int(time.time()) // period
-        msg = struct.pack(">Q", counter)
-        digest = hmac.new(key, msg, hashlib.sha1).digest()
-        offset = digest[-1] & 0x0F
-        val = (struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF) % (10**digits)
-        return str(val).zfill(digits)
-    except Exception:
-        return generate_6digit_2fa_code()
-
-
-def generate_6digit_2fa_code() -> str:
-    return "".join(random.choices(string.digits, k=6))
-
-
-def get_setting(key: str, default: str) -> str:
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute("SELECT value FROM settings WHERE key = ?", (key,))
-    row = cur.fetchone()
-    conn.close()
-    return row[0] if row else default
-
-
-def set_setting(key: str, value: str):
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, value))
-    conn.commit()
-    conn.close()
-
-
-def get_refer_bonus() -> float:
-    return float(get_setting("refer_bonus", "5.0"))
-
-
-def set_refer_bonus(amount: float):
-    set_setting("refer_bonus", str(amount))
-
-
-def get_min_withdraw() -> float:
-    return float(get_setting("min_withdraw", "50.0"))
-
-
-def is_maintenance() -> bool:
-    return get_setting("maintenance_mode", "0") == "1"
-
-
-def is_refer_lock_enabled() -> bool:
-    return get_setting("refer_lock", "1") == "1"
-
-
-def set_refer_lock(enabled: bool):
-    set_setting("refer_lock", "1" if enabled else "0")
-
-
-def get_payment_methods() -> list[str]:
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute("SELECT name FROM payment_methods ORDER BY id ASC")
-    rows = [r[0] for r in cur.fetchall()]
-    conn.close()
-    return rows
-
-
-def add_payment_method(name: str) -> bool:
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    try:
-        cur.execute("INSERT INTO payment_methods (name) VALUES (?)", (name.strip(),))
-        conn.commit()
-        return True
-    except sqlite3.IntegrityError:
+def admin_dispatch(chat_id, text):
+    """Reply-keyboard buttons of the Admin Panel. Returns True when handled."""
+    if not is_admin(chat_id):
         return False
-    finally:
-        conn.close()
-
-
-def get_sub_tasks(platform: str | None = None) -> list[tuple]:
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    if platform:
-        cur.execute(
-            "SELECT id, platform, title, rate_bdt, rate_usd, task_mode, tutorial_link FROM sub_tasks WHERE is_active = 1 AND platform = ? ORDER BY id ASC",
-            (platform,),
-        )
+    act = ADMIN_LABELS.get((text or "").strip())
+    if not act:
+        return False
+    if chat_id not in ADMIN_MODE and any(is_btn(text, k) for k in BTN_DEF):
+        return False
+    user_states[chat_id] = "main"
+    if act == "__main":
+        ADMIN_MODE.pop(chat_id, None)
+        send_message(chat_id, "Main menu", reply_markup=getMainMenu(chat_id))
+    elif act == "__home":
+        ADMIN_MODE[chat_id] = "home"
+        send_message(chat_id, f"{PEM['admin']} <b>Admin Panel</b>", reply_markup=getAdminReplyMenu(chat_id))
+    elif act == "__tutorial":
+        ADMIN_MODE[chat_id] = "tut"
+        send_message(chat_id, f"{PEM['view']} <b>Tutorial Settings</b>\nSelect which video to set:\n• New User video (shown under the New User button)\n• Work video (shown when the user opens a task)", reply_markup=getAdminReplyMenu(chat_id))
     else:
-        cur.execute(
-            "SELECT id, platform, title, rate_bdt, rate_usd, task_mode, tutorial_link FROM sub_tasks WHERE is_active = 1 ORDER BY id ASC"
-        )
-    rows = cur.fetchall()
-    conn.close()
-    return rows
+        if chat_id not in ADMIN_MODE:
+            ADMIN_MODE[chat_id] = "home"
+        _handle_callback({"id": None, "data": act, "message": {"chat": {"id": chat_id}, "message_id": None}})
+    return True
 
+# ---- Control Panel (Facebook / Instagram -> Download, Approve, Reject, Back) ----
+CP = {"fb": ("Facebook Cookies", "FB Cookies"), "ig": ("Instagram 2FA", "Instagram 2FA")}
 
-def get_distinct_platforms() -> list[str]:
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute("SELECT DISTINCT platform FROM sub_tasks WHERE is_active = 1 ORDER BY id ASC")
-    rows = [r[0] for r in cur.fetchall()]
-    conn.close()
-    return rows
+def cp_home_kb():
+    return {"inline_keyboard": [
+        [ib("Facebook Cookies", "cp:fb", em_premium("fb")), ib("Instagram 2FA", "cp:ig", em_premium("ig"))],
+        [ib("Back", "admin_back", "6109360506319935223", "danger")]]}
 
+def cp_kb(p):
+    return {"inline_keyboard": [
+        [ib("Download", f"cp_dl:{p}", "5352721946054268944"), ],
+        [ib("Approve", f"cp_ap:{p}", "6336942465328616971", "success"), ib("Reject", f"cp_rj:{p}", "6052869226677410910", "danger")],
+        [ib("Back", "admin_cp", "6109360506319935223", "danger")]]}
 
-def get_active_products() -> list[tuple]:
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute("SELECT id, name, price, description, stock FROM products WHERE is_active = 1 ORDER BY id ASC")
-    rows = cur.fetchall()
-    conn.close()
-    return rows
+def sub_ident(s):
+    if s.get("platform") == "FB Cookies":
+        if s.get("uid"):
+            return str(s["uid"])
+        m = re.search(r"UID:\s*(\d+)", s.get("userSubmission", ""))
+        return m.group(1) if m else ""
+    if s.get("accUsername"):
+        return str(s["accUsername"])
+    return str(s.get("userSubmission", "")).strip()
 
+def pending_subs(p):
+    pf = CP[p][1]
+    return [s for s in submissions if s.get("status") == "pending" and s.get("platform") == pf]
 
-def is_admin(user_id: int) -> bool:
-    return user_id in ADMIN_IDS
-
-
-def get_user_lang(user_id: int) -> str:
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute("SELECT lang FROM users WHERE user_id = ?", (user_id,))
-    row = cur.fetchone()
-    conn.close()
-    return row[0] if row and row[0] else "bn"
-
-
-def set_user_lang(user_id: int, lang: str):
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute("UPDATE users SET lang = ? WHERE user_id = ?", (lang, user_id))
-    conn.commit()
-    conn.close()
-
-
-def styled_btn(text: str, style: str | None = None) -> KeyboardButton:
-    if style:
-        return KeyboardButton(text=text, api_kwargs={"style": style})
-    return KeyboardButton(text=text)
-
-
-async def try_release_refer_bonus(user_id: int, context: ContextTypes.DEFAULT_TYPE):
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute("SELECT referred_by, refer_bonus_paid FROM users WHERE user_id = ?", (user_id,))
-    row = cur.fetchone()
-    if not row:
-        conn.close()
-        return
-
-    referrer_id, bonus_paid = row
-    if referrer_id and bonus_paid == 0:
-        bonus_amount = get_refer_bonus()
-        cur.execute("SELECT user_id FROM users WHERE user_id = ?", (referrer_id,))
-        if cur.fetchone():
-            cur.execute(
-                """
-                UPDATE users
-                SET balance = balance + ?, refer_count = refer_count + 1
-                WHERE user_id = ?
-                """,
-                (bonus_amount, referrer_id),
-            )
-            cur.execute(
-                "UPDATE users SET refer_bonus_paid = 1, is_verified = 1 WHERE user_id = ?",
-                (user_id,),
-            )
-            conn.commit()
-            conn.close()
-            try:
-                await context.bot.send_message(
-                    chat_id=referrer_id,
-                    text=(
-                        f"🎉 অভিনন্দন! আপনার রেফার করা ইউজার (`{user_id}`) ভেরিফাই হয়েছে।\n"
-                        f"লক করা *{bonus_amount:.2f} টাকা* রেফার বোনাস আপনার ব্যালেন্সে যোগ করা হয়েছে!"
-                    ),
-                    parse_mode="Markdown",
-                )
-            except Exception:
-                pass
-            return
-    conn.close()
-
-
-# ==========================================
-# ৩. Reply Keyboard বাটন লেআউট
-# ==========================================
-def main_keyboard(user_id: int) -> ReplyKeyboardMarkup:
-    lang = get_user_lang(user_id)
-    if lang == "en":
-        rows = [
-            [styled_btn("💰 Balance", "primary"), styled_btn("📋 Tasks", "danger")],
-            [styled_btn("💼 Withdraw", "success"), styled_btn("🛟 Support", "primary")],
-            [styled_btn("👥 My Referrals", "primary"), styled_btn("🆕 I am New", "success")],
-            [styled_btn("📜 My History", "primary"), styled_btn("🏆 Leaderboard", "success")],
-            [styled_btn("🆕 Buy Proxy", "success"), styled_btn("🌍 Change Language", "danger")],
-        ]
-        if is_admin(user_id):
-            rows.append([styled_btn("🛠 Admin Dashboard", "primary")])
-    else:
-        rows = [
-            [styled_btn("💰 ব্যালেন্স", "primary"), styled_btn("📋 কাজ", "danger")],
-            [styled_btn("💼 উত্তোলন", "success"), styled_btn("🛟 সাপোর্ট", "primary")],
-            [styled_btn("👥 আমার রেফারেল", "primary"), styled_btn("🆕 আমি নতুন", "success")],
-            [styled_btn("📜 আমার হিস্টোরি", "primary"), styled_btn("🏆 লিডারবোর্ড", "success")],
-            [styled_btn("🆕 প্রক্সি কিনুন", "success"), styled_btn("🌍 ভাষা পরিবর্তন", "danger")],
-        ]
-        if is_admin(user_id):
-            rows.append([styled_btn("🛠 Admin Dashboard", "primary")])
-    return ReplyKeyboardMarkup(rows, resize_keyboard=True)
-
-
-def platform_keyboard(user_id: int) -> ReplyKeyboardMarkup:
-    lang = get_user_lang(user_id)
-    icon_map = {
-        "Gmail": "📧",
-        "Instagram": "📸",
-        "Twitter": "𝕏",
-        "Facebook": "📘",
-        "TikTok": "🎵",
-    }
-    platforms = get_distinct_platforms()
+def build_pending_sheet(p, subs):
+    """Returns (bytes, filename). Excel when openpyxl is installed, otherwise CSV. Same columns as the earlier bot."""
+    fb = (p == "fb")
+    head = ["UID", "Password", "Cookies"] if fb else ["Username", "Password", "2FA Key"]
     rows = []
-    for p in platforms:
-        ico = icon_map.get(p, "🔹")
-        label = f"{ico} {p} Task" if lang == "en" else f"{ico} {p} কাজ"
-        rows.append([styled_btn(label, "primary")])
-    rows.append([styled_btn("❌ Cancel" if lang == "en" else "❌ বাতিল", "danger")])
-    return ReplyKeyboardMarkup(rows, resize_keyboard=True)
-
-
-def subtask_keyboard(platform: str, user_id: int) -> ReplyKeyboardMarkup:
-    lang = get_user_lang(user_id)
-    tasks = get_sub_tasks(platform)
-    rows = []
-    for _, _, title, rate_bdt, rate_usd, _, _ in tasks:
-        if rate_usd > 0:
-            btn_text = f"{title} ({rate_bdt:.2f} ৳) | (${rate_usd:.3f})"
+    for s_ in subs:
+        if fb:
+            ck = s_.get("cookies") or s_.get("userSubmission", "").split("Cookies:", 1)[-1].strip()
+            rows.append([sub_ident(s_), s_.get("password", TASK_PASS), ck])
         else:
-            btn_text = f"{title} ({rate_bdt:.2f} ৳)"
-        rows.append([styled_btn(btn_text, "success")])
-    rows.append([styled_btn("⬅️ Back" if lang == "en" else "⬅️ ফিরে যান", "danger")])
-    return ReplyKeyboardMarkup(rows, resize_keyboard=True)
+            rows.append([sub_ident(s_), s_.get("password", TASK_PASS), s_.get("key") or s_.get("userSubmission", "")])
+    name = f"{CP[p][0]}_Pending"
+    if openpyxl:
+        wb = openpyxl.Workbook(); ws = wb.active; ws.title = name[:31]
+        ws.append(head)
+        for r in rows: ws.append(r)
+        bio = io.BytesIO(); wb.save(bio)
+        return bio.getvalue(), name + ".xlsx"
+    bio = io.StringIO(); w = csv.writer(bio); w.writerow(head); w.writerows(rows)
+    return ("\ufeff" + bio.getvalue()).encode("utf-8"), name + ".csv"
 
+def build_result_sheet(p, action, done):
+    ok = action == "accept"
+    head = ["UID" if p == "fb" else "Username", "User ID", "Status", "Reward (BDT)"]
+    rows = [[i, u, "Approved" if ok else "Rejected", f"{r:g}" if ok else "-"] for i, u, r in done]
+    name = f"{CP[p][0]}_{'Approved' if ok else 'Rejected'}_Report"
+    if openpyxl:
+        wb = openpyxl.Workbook(); ws = wb.active; ws.title = ("Approved" if ok else "Rejected")
+        ws.append(head)
+        for r in rows: ws.append(r)
+        bio = io.BytesIO(); wb.save(bio)
+        return bio.getvalue(), name + ".xlsx"
+    bio = io.StringIO(); w = csv.writer(bio); w.writerow(head); w.writerows(rows)
+    return ("\ufeff" + bio.getvalue()).encode("utf-8"), name + ".csv"
 
-def two_fa_set_keyboard(user_id: int) -> ReplyKeyboardMarkup:
-    lang = get_user_lang(user_id)
-    if lang == "en":
-        rows = [
-            [styled_btn("🔐 2FA Set", "success")],
-            [styled_btn("▶️ How to Work", "primary")],
-            [styled_btn("⬅️ Go Back", "danger")],
-        ]
+def sheet_rows(data, filename=""):
+    name = (filename or "").lower()
+    rows = []
+    if name.endswith((".xlsx", ".xlsm")) or data[:2] == b"PK":
+        if not openpyxl:
+            raise ValueError("openpyxl missing")
+        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        try:
+            for ws in wb.worksheets:
+                for r in ws.iter_rows(values_only=True):
+                    row = []
+                    for c in r:
+                        if c is None: continue
+                        if isinstance(c, float) and c.is_integer(): c = int(c)
+                        c = str(c).strip()
+                        if c: row.append(c)
+                    if row: rows.append(row)
+        finally:
+            wb.close()
+        return rows
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("latin-1")
+    for ln in text.replace("\r", "").split("\n"):
+        cells = [c.strip() for c in re.split(r"[,;\t]", ln) if c.strip()]
+        if cells: rows.append(cells)
+    return rows
+
+def sheet_tokens(rows):
+    toks = set()
+    for row in rows:
+        for cell in row:
+            c = str(cell).strip().lower()
+            if not c: continue
+            toks.add(c)
+            for part in re.split(r"[\s,;|:/\\\"'()\[\]{}<>=]+", c):
+                if part: toks.add(part)
+    return toks
+
+def apply_review(p, action, matched):
+    """Approve / reject the given pending submissions and message the users (same texts as the earlier bot)."""
+    ok = action == "accept"
+    name, em = TASK_NAME[p], PEM[p]
+    done, totals = [], {}
+    need = admin_settings.get("referralTasksRequired", 5)
+    pct_list = []
+    for s_ in matched:
+        ident = sub_ident(s_)
+        uid = s_["userId"]
+        safe = html.escape(str(ident))
+        if ok:
+            s_["status"] = "approved"
+            if uid in users:
+                users[uid]["balance"] += s_["reward"]
+                users[uid]["totalEarned"] += s_["reward"]
+            done.append((ident, uid, s_["reward"]))
+            rid = (users.get(uid) or {}).get("referredBy")
+            if admin_settings.get("refPctOn") and rid in users:
+                pct_list.append((rid, round(s_["reward"] * float(admin_settings.get("refPct", 0)) / 100.0, 2), name, ident))
+            send_message(uid, f"{PEM['ok']} <b>Approved!</b>\n{em} আপনার {name} কাজ {safe} সফলভাবে সম্পন্ন হয়েছে এবং এর জন্য আপনার একাউন্টে {s_['reward']:g} টাকা যোগ হয়েছে।")
+        else:
+            s_["status"] = "rejected"
+            done.append((ident, uid, 0))
+            send_message(uid, f"{PEM['no']} <b>Reject!</b>\n{em} আপনার {name} কাজ {safe} রিজেক্ট করা হয়েছে।")
+        totals[uid] = totals.get(uid, 0) + 1
+        save_db()
+        time.sleep(0.03)
+    for uid, n in totals.items():
+        if ok:
+            ref_try_pay(uid)
+        send_message(uid, f"{PEM['ok'] if ok else PEM['no']} Total {'Approved' if ok else 'Rejected'} {n}")
+        time.sleep(0.03)
+    for rid, amt, tname, ident in pct_list:
+        if amt > 0 and rid in users:
+            users[rid]["balance"] += amt
+            users[rid]["totalEarned"] += amt
+            users[rid]["refEarned"] = users[rid].get("refEarned", 0) + amt
+            send_message(rid, f"{PEM['congrat']} <b>অভিনন্দন!</b>\nআপনার রেফার করা ইউজারের {tname} কাজ ({html.escape(str(ident))}) অ্যাপ্রুভ হয়েছে, সেজন্য আপনি {amt:g}৳ কমিশন পেয়েছেন।", auto=False)
+    save_db()
+    return done
+
+def ref_try_pay(uid):
+    """Pay the fixed referral bonus once. Tasks Required = 0 -> as soon as the user has started the bot
+    (and joined the required channels); N -> when N of the user's tasks are approved."""
+    u = users.get(uid)
+    if not u or not u.get("referredBy") or u.get("referralBonusPaid") or not admin_settings.get("refFixOn", True):
+        return
+    need = int(admin_settings.get("referralTasksRequired", 5))
+    if need > 0 and len([x for x in submissions if x["userId"] == uid and x["status"] == "approved"]) < need:
+        return
+    if need == 0 and not check_force_sub(uid):
+        return
+    rid = u["referredBy"]
+    if rid not in users or rid == uid:
+        return
+    u["referralBonusPaid"] = True
+    bonus = float(admin_settings.get("referralBonusAmount", 10.0))
+    users[rid]["balance"] += bonus
+    users[rid]["totalEarned"] += bonus
+    users[rid]["refEarned"] = users[rid].get("refEarned", 0) + bonus
+    save_db()
+    send_message(rid, f"{PEM['congrat']} <b>অভিনন্দন!</b>\nআপনার রেফার লিংক থেকে একজন নতুন ইউজার জয়েন করেছেন। এবং আপনি {bonus:g}৳ রেফার বোনাস পেয়েছেন।", auto=False)
+
+def run_review(chat_id, p, action, rows):
+    toks = sheet_tokens(rows)
+    pend = pending_subs(p)
+    matched = [s for s in pend if (sub_ident(s) and sub_ident(s).lower() in toks) or s["id"].lower() in toks]
+    done = apply_review(p, action, matched)
+    ok = action == "accept"
+    head = (f"{PEM['ok']} <b>{CP[p][0]} Approve complete! Approved: {len(done)}</b>" if ok else f"{PEM['no']} <b>{CP[p][0]} Reject complete! Rejected: {len(done)}</b>")
+    head += f"\n{PEM['wait']} Still pending (not in your file): {len(pend) - len(matched)}"
+    user_states[chat_id] = "main"
+    send_message(chat_id, head, reply_markup=getMainMenu(chat_id))
+    if done:
+        data, fname = build_result_sheet(p, action, done)
+        send_document_bytes(chat_id, data, fname, f"{CP[p][0]} {'Approved' if ok else 'Rejected'} report — {len(done)}")
+
+# ---- Support link / join channel (set, change, delete) ----
+def norm_support(t):
+    t = (t or "").strip()
+    if t.startswith("@") and re.fullmatch(r"@[A-Za-z0-9_]{4,}", t):
+        return "https://t.me/" + t[1:]
+    if re.fullmatch(r"[A-Za-z0-9_]{4,}", t):
+        return "https://t.me/" + t
+    if t.startswith(("t.me/", "telegram.me/")):
+        t = "https://" + t
+    return t if re.match(r"https?://\S+$", t) else None
+
+def norm_channel(t):
+    t = (t or "").strip()
+    m = re.fullmatch(r"(?:https?://)?(?:t\.me/|telegram\.me/)?@?([A-Za-z][A-Za-z0-9_]{3,31})/?", t)
+    return "@" + m.group(1) if m else None
+
+KIND = {"ch": ("Join Channels", "Add Channel", "admin_channel", "join_channels"),
+        "sp": ("Support Links", "Add Support", "admin_support", "support_links")}
+
+def link_menu(kind):
+    title, addlabel, menucb, key = KIND[kind]
+    items = join_channel_items() if kind == "ch" else support_items()
+    txt = f"{PEM['gear']} <b>{title}</b>\n\n" + ("Select a button to edit or delete it." if items else "<i>Nothing is set yet.</i>")
+    rows = [[ib(addlabel, f"{kind}_add", "6312260233171312151", "success")]]
+    for i, it in enumerate(items):
+        rows.append([ib(it["name"], f"{kind}_i:{i}", "5352597830089347330", "primary")])
+    rows.append([ib("Back", "admin_back", "6109360506319935223", "danger")])
+    return txt, {"inline_keyboard": rows}
+
+def link_detail(kind, idx):
+    title, addlabel, menucb, key = KIND[kind]
+    items = join_channel_items() if kind == "ch" else support_items()
+    if idx >= len(items):
+        return link_menu(kind)
+    txt = f"{PEM['gear']} <b>{html.escape(items[idx]['name'])}</b>\n\n{PEM['pin']} <code>{html.escape(items[idx]['v'])}</code>"
+    return txt, {"inline_keyboard": [
+        [ib("Edit Name", f"{kind}_n:{idx}", "6260111633616475361", "primary"), ib("Edit Link", f"{kind}_e:{idx}", "6260111633616475361", "primary")],
+        [ib("Delete", f"{kind}_d:{idx}", "6188343249791358585", "danger")],
+        [ib("Back", menucb, "6109360506319935223", "danger")]]}
+
+# ---- Customize screens ----
+def cz_list_kb():
+    rows, cur = [], []
+    for k in BTN_DEF:
+        cur.append(ib(btn_label(k) + ("" if btn_on(k) else " (OFF)"), f"czs:{k}", btn_emoji(k) or None, btn_style(k) if btn_style(k) != "default" else "primary"))
+        if len(cur) == 2:
+            rows.append(cur); cur = []
+    if cur: rows.append(cur)
+    for k, d in EM_DEF.items():
+        rows.append([ib(d[0], f"czs:{k}", em_premium(k[3:]) or None, "success")])
+    rows.append([ib("Back", "admin_back", "6109360506319935223", "danger")])
+    return {"inline_keyboard": rows}
+
+def cz_emoji_line(k):
+    if k in EM_DEF:
+        e, pl = em_premium(k[3:]), btn_over(k).get("plain", "")
     else:
-        rows = [
-            [styled_btn("🔐 2FA Set", "success")],
-            [styled_btn("▶️ কিভাবে কাজ করব", "primary")],
-            [styled_btn("⬅️ ফিরে যান", "danger")],
-        ]
-    return ReplyKeyboardMarkup(rows, resize_keyboard=True)
+        e, pl = btn_emoji(k), btn_plain(k)
+    if e:
+        return f'<tg-emoji emoji-id="{e}">⭐</tg-emoji> premium <code>{e}</code>'
+    if pl:
+        return f"{html.escape(pl)} normal"
+    return "<i>none</i>"
+
+def cz_detail(k):
+    if k in EM_DEF:
+        txt = f"{PEM['gear']} <b>{EM_DEF[k][0]}</b>\n\nEmoji: " + cz_emoji_line(k)
+        kb = {"inline_keyboard": [[ib("Emoji", f"cze:{k}", None), ib("Reset", f"czr:{k}", None, "danger")],
+                                  [ib("Back", "admin_customize", "6109360506319935223", "danger")]]}
+        return txt, kb
+    on = btn_on(k)
+    st = ("<b>ON</b>" if on else "<b>OFF</b> (hidden)") if k in TOGGLE_KEYS else "<b>Required</b> (cannot be turned off)"
+    txt = (f"{PEM['gear']} <b>Customize button</b>\n\nName: <b>{html.escape(btn_label(k))}</b>\n"
+           f"Emoji: " + cz_emoji_line(k) + f"\nColor: <b>{STYLE_NAMES.get(btn_style(k), btn_style(k))}</b>\nStatus: {st}")
+    kb = {"inline_keyboard": [
+        [ib("Rename", f"czn:{k}", None), ib("Emoji", f"cze:{k}", None)],
+        [ib("Color", f"czc:{k}", None), ib("Reset", f"czr:{k}", None, "danger")]]}
+    if k in TOGGLE_KEYS:
+        kb["inline_keyboard"].append([ib("Turn OFF" if on else "Turn ON", f"czt:{k}", "6120639807698767375" if on else "6336942465328616971", "danger" if on else "success")])
+    kb["inline_keyboard"].append([ib("Back", "admin_customize", "6109360506319935223", "danger")])
+    return txt, kb
+
+def cz_save(k, **kw):
+    b = admin_settings.setdefault("buttons", {})
+    b.setdefault(k, {}).update(kw)
+    save_db()
+
+def cz_name_taken(k, name):
+    for k2, d in BTN_DEF.items():
+        if k2 != k and k2 not in ("work", "work_inline") and name in (btn_label(k2), d[0]):
+            return True
+    return name in ADMIN_LABELS
 
 
-def products_keyboard(user_id: int) -> ReplyKeyboardMarkup:
-    lang = get_user_lang(user_id)
+# --- Handlers ---
+
+
+# ==============================================================================
+# WITHDRAW (same rules and texts as the PHP bot; the user gives the amount first, then the number / ID)
+# ==============================================================================
+WD_M = {   # key: (shown name, English name, number rule)
+    "bkash":   ("bKash", "bKash", "bd"),
+    "nagad":   ("Nagad", "Nagad", "bd"),
+    "rocket":  ("Rocket", "Rocket", "rocket"),
+    "binance": ("Binance", "Binance", "any"),
+    "upay":    ("Upay", "Upay", "bd"),
+}
+WD_BN = {"বিকাশ": "bkash", "নগদ": "nagad", "রকেট": "rocket", "বাইনান্স": "binance", "উপায়": "upay"}
+WD_PROMPT = {
+    "bkash": "আপনার বিকাশ নাম্বার দেন।",
+    "nagad": "আপনার নগদ নাম্বার দেন।",
+    "rocket": "আপনার রকেট ১২ ডিজিটের নাম্বার দেন।",
+    "binance": "আপনার <b>Binance Pay ID</b> অথবা <b>USDT (BEP20/TRC20)</b> অ্যাড্রেস দেন।",
+    "upay": "আপনার উপায় নাম্বার দেন।",
+}
+WD_LABEL_RE = re.compile(r"^[^\w]*(" + "|".join([v[0] for v in WD_M.values()] + list(WD_BN)) + r")\s*->")
+
+def wd_cfg(m):
+    return (admin_settings.get("wd") or {}).get(m, {})
+
+WD_EMOJI = {"bkash": "6237975191784266396", "nagad": "6235336389647407554", "rocket": "6235655011796261649",
+            "binance": "6237610939902858402", "upay": "6205972007482300169"}
+
+def wd_em(m):
+    return f'<tg-emoji emoji-id="{wd_emoji(m)}">💸</tg-emoji>'
+
+def wd_emoji(m):
+    return str(wd_cfg(m).get("emoji") or WD_EMOJI.get(m) or "6111799373434197692")
+
+def wd_on(m):
+    return wd_cfg(m).get("on", True) is not False
+
+def wd_min(m):
+    try:
+        return float(wd_cfg(m).get("min", 50))
+    except Exception:
+        return 50.0
+
+def wd_charge_raw(m):
+    return str(wd_cfg(m).get("charge", "0")).strip() or "0"
+
+def wd_charge_calc(m, amount):
+    raw = wd_charge_raw(m)
+    c = amount * float(raw[:-1]) / 100.0 if raw.endswith("%") else float(raw)
+    return round(c, 2)
+
+def wd_charge_valid(v):
+    v = (v or "").strip()
+    if not re.fullmatch(r"\d+(\.\d+)?\s*%?", v):
+        return False
+    return not (v.endswith("%") and float(v[:-1]) > 100)
+
+def wd_charge_store(v):
+    v = v.strip()
+    return f"{float(v.rstrip('%').strip()):g}" + ("%" if v.endswith("%") else "")
+
+def wd_bn_digits(t):
+    return str(t).translate(str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯"))
+
+def wd_norm_number(m, t):
+    t = re.sub(r"[\s\-]", "", bn2en(t))
+    t = re.sub(r"^\+?88(?=01)", "", t)
+    rx = r"01[3-9]\d{8,9}" if m == "rocket" else r"01[3-9]\d{8}"
+    return t if re.fullmatch(rx, t) else ""
+
+def wd_method_from_text(text):
+    m_ = WD_LABEL_RE.match((text or "").strip())
+    if not m_:
+        return None
+    if m_.group(1) in WD_BN:
+        return WD_BN[m_.group(1)]
+    for k, v in WD_M.items():
+        if v[0] == m_.group(1):
+            return k
+    return None
+
+def wd_menu_kb():
     rows = []
-    for pid, name, price, _, stock in get_active_products():
-        if stock > 0:
-            rows.append([styled_btn(f"🛒 #{pid} {name} - {price:.0f}৳", "success")])
-    rows.append([styled_btn("❌ Cancel" if lang == "en" else "❌ বাতিল", "danger")])
-    return ReplyKeyboardMarkup(rows, resize_keyboard=True)
+    for i, (k, v) in enumerate(WD_M.items()):
+        if wd_on(k):
+            rows.append([{"text": f"{v[0]} -> Min: {wd_min(k):g}৳ (Fee: {wd_charge_raw(k)})", "icon_custom_emoji_id": wd_emoji(k), "style": "primary" if i % 2 == 0 else "success"}])
+    if not rows:
+        return None
+    rows.append([B("back")])
+    return {"keyboard": rows, "resize_keyboard": True}
 
+def wd_not_enough(chat_id, m):
+    send_message(chat_id, f"{PEM['no']} আপনার অ্যাকাউন্টে পর্যাপ্ত ব্যালেন্স নেই।\n{PEM['bal']} মিনিমাম উইথড্র {wd_min(m):g} ৳", reply_markup=getMainMenu(chat_id))
+    user_states[chat_id] = "main"
 
-def withdraw_method_keyboard(user_id: int) -> ReplyKeyboardMarkup:
-    lang = get_user_lang(user_id)
-    methods = get_payment_methods()
+def wd_show_menu(chat_id):
+    kb = wd_menu_kb()
+    if not kb:
+        send_message(chat_id, f"{PEM['warn']} দুঃখিত, বর্তমানে সকল পেমেন্ট উইথড্রাল অপশন সাময়িকভাবে বন্ধ রয়েছে।", reply_markup=getMainMenu(chat_id))
+        return
+    send_message(chat_id, f"{PEM['view']} <b>টাকা তোলার মাধ্যম সিলেক্ট করুন:</b>", reply_markup=kb)
+
+def wd_select(chat_id, m):
+    if not wd_on(m):
+        send_message(chat_id, f"{PEM['warn']} দুঃখিত, এই উইথড্র মাধ্যমটি বর্তমানে বন্ধ আছে।", reply_markup=getMainMenu(chat_id))
+        return
+    mn = wd_min(m)
+    if users[chat_id]["balance"] < mn:
+        wd_not_enough(chat_id, m)
+        return
+    send_message(chat_id, f"{wd_em(m)} আপনি কত টাকা উইথড্র করতে চান এমাউন্ট দেন।", reply_markup=getCancelMenu())
+    user_states[chat_id] = f"wd_amount:{m}"
+
+def wd_state(chat_id, state, text):
+    """Withdraw states of a user. Returns True when handled."""
+    if state.startswith("wd_amount:"):
+        m = state.split(":")[1]
+        try:
+            amount = float(bn2en(text))
+            if amount <= 0:
+                raise ValueError
+        except ValueError:
+            send_message(chat_id, f"{PEM['warn']} সঠিক টাকার পরিমাণ সংখ্যায় লিখুন।", reply_markup=getCancelMenu())
+            return True
+        mn = wd_min(m)
+        if amount > users[chat_id]["balance"]:
+            wd_not_enough(chat_id, m)
+            return True
+        if amount < mn:
+            send_message(chat_id, f"{PEM['no']} লিমিট সমস্যা। {WD_M[m][0]}তে সর্বনিম্ন {mn:g} টাকা উত্তোলন করতে হবে।", reply_markup=getMainMenu(chat_id))
+            user_states[chat_id] = "main"
+            return True
+        charge = wd_charge_calc(m, amount)
+        if charge >= amount:
+            send_message(chat_id, f"{PEM['no']} চার্জ ৳{charge:g} এর চেয়ে বেশি টাকা উইথড্র করুন।", reply_markup=getMainMenu(chat_id))
+            user_states[chat_id] = "main"
+            return True
+        send_message(chat_id, f"{wd_em(m)} " + WD_PROMPT[m], reply_markup=getCancelMenu())
+        user_states[chat_id] = f"wd_number:{m}:{amount}"
+        return True
+    if state.startswith("wd_number:"):
+        _, m, amt = state.split(":")
+        amount = float(amt)
+        rule = WD_M[m][2]
+        if rule == "any":
+            acc = text.strip()
+            ok = 5 <= len(acc) <= 120 and not re.search(r"\s", acc)
+        else:
+            acc = wd_norm_number(m, text)
+            ok = bool(acc)
+        if not ok:
+            send_message(chat_id, f"{PEM['no']} নাম্বারটি সঠিক ফরমেটে দিন।" if rule != "any" else f"{PEM['no']} আইডি বা অ্যাড্রেসটি সঠিক ফরমেটে দিন।", reply_markup=getCancelMenu())
+            return True
+        if not wd_on(m):
+            send_message(chat_id, f"{PEM['warn']} দুঃখিত, এই উইথড্র মাধ্যমটি বর্তমানে বন্ধ আছে।", reply_markup=getMainMenu(chat_id))
+            user_states[chat_id] = "main"
+            return True
+        if amount > users[chat_id]["balance"]:
+            wd_not_enough(chat_id, m)
+            return True
+        charge = wd_charge_calc(m, amount)
+        users[chat_id]["balance"] -= amount
+        users[chat_id]["pendingWithdraw"] = users[chat_id].get("pendingWithdraw", 0) + amount
+        w = {"id": uuid.uuid4().hex[:13], "userId": chat_id, "method": m, "account": acc, "amount": amount,
+             "charge": charge, "chargeRaw": wd_charge_raw(m), "net": round(amount - charge, 2), "status": "pending", "time": time.strftime("%Y-%m-%d %H:%M:%S"), "notif": []}
+        withdrawals.append(w)
+        save_db()
+        user_states[chat_id] = "main"
+        send_message(chat_id, wd_details(w, "pending", user_view=True), reply_markup=getMainMenu(chat_id))
+        wd_notify_admins(w)
+        return True
+    return False
+
+def wd_fee_text(w):
+    raw = str(w.get("chargeRaw", ""))
+    if raw.endswith("%"):
+        return f"{raw} (৳{w.get('charge', 0):g})"
+    return f"৳{w.get('charge', 0):g}"
+
+def wd_details(w, status="pending", user_view=False):
+    u = users.get(w["userId"], {})
+    nm = html.escape(str(u.get("first_name") or "User"))
+    link = f"tg://user?id={w['userId']}"
+    line = "──────────────────"
+    st = {"pending": f"{PEM['wait']} Status: <b>Pending</b>", "approved": f"{PEM['ok']} Status: <b>Approved</b>",
+          "rejected": f"{PEM['no']} Status: <b>Rejected</b>"}[status]
+    head = "Withdraw Pending" if user_view else "New Withdraw Request"
+    who = nm if user_view else f"<a href=\"{link}\"><b>{nm}</b></a>"
+    gap = "" if user_view else "\n"
+    fee = wd_fee_text(w) if user_view else f"৳{w.get('charge', 0):g}"
+    last = "You will get" if user_view else "Payable"
+    return (f"{PEM['wait']} <b>{head}</b>\n{line}\n{gap}"
+            f"{PEM['user']} User: {who}\n"
+            f"{PEM['pw']} User ID: <code>{w['userId']}</code>\n"
+            f"{wd_em(w['method'])} {WD_M[w['method']][1]}: <code>{html.escape(w['account'])}</code>\n"
+            f"{PEM['wd']} Amount: <b>৳{w['amount']:g}</b>\n"
+            f"{PEM['bal']} Fee: <b>{fee}</b>\n"
+            f"{PEM['money']} {last}: <b>৳{w.get('net', w['amount']):g}</b>\n"
+            f"{PEM['jd']} Date: <b>{html.escape(str(w.get('time', ''))[:16])}</b>\n{gap}"
+            f"{line}\n{st}")
+
+def wd_pending_list():
+    pend = [w for w in withdrawals if w["status"] == "pending"]
+    if not pend:
+        return f"{PEM['ok']} No pending withdraw requests.", None
     rows = []
-    for i in range(0, len(methods), 2):
-        rows.append([styled_btn(m, "primary") for m in methods[i : i + 2]])
-    rows.append([styled_btn("❌ Cancel" if lang == "en" else "❌ বাতিল", "danger")])
-    return ReplyKeyboardMarkup(rows, resize_keyboard=True)
+    for w in pend[:90]:
+        nm = str((users.get(w["userId"]) or {}).get("first_name") or w["userId"])[:14]
+        rows.append([ib(f"{WD_M[w['method']][1]} ৳{w['amount']:g} • {nm}", f"wv:{w['id']}", wd_emoji(w["method"]), "primary")])
+    return f"{PEM['wait']} <b>Pending Withdraw</b>\nTotal: <b>{len(pend)}</b>. Tap a request to see details:", {"inline_keyboard": rows}
+
+def wd_kb(w, back=False):
+    rows = [[ib("Approve", f"wa:{w['id']}", "6336942465328616971", "success"), ib("Reject", f"wr:{w['id']}", "6052869226677410910", "danger")]]
+    if back:
+        rows.append([ib("Back", "admin_pending_wd", "6109360506319935223", "danger")])
+    return {"inline_keyboard": rows}
+
+def wd_notify_admins(w):
+    txt = wd_details(w)
+    for a in admin_ids():
+        res = send_message(a, txt, reply_markup=wd_kb(w))
+        try:
+            w["notif"].append([a, res["result"]["message_id"]])
+        except Exception:
+            pass
+    save_db()
+
+def wd_process(w, ok):
+    uid = w["userId"]
+    w["status"] = "approved" if ok else "rejected"
+    u = users.get(uid)
+    if u:
+        u["pendingWithdraw"] = max(0.0, u.get("pendingWithdraw", 0) - w["amount"])
+        if ok:
+            u["totalWithdrawn"] = u.get("totalWithdrawn", 0) + w["amount"]
+        else:
+            u["balance"] += w["amount"]
+    save_db()
+    amt = f"{w['amount']:g}"
+    if ok:
+        send_message(uid, f"{PEM['ok']} <b>পেমেন্ট সফল হয়েছে!</b>\nআপনার উইথড্র করা {wd_bn_digits(amt)}৳ ({WD_M[w['method']][0]}) উত্তোলনের অনুরোধ অনুমোদিত হয়েছে এবং পেমেন্ট পাঠানো হয়েছে। ধন্যবাদ!")
+    else:
+        send_message(uid, f"{PEM['no']} আপনার ৳{amt} ({WD_M[w['method']][1].upper()}) উত্তোলনের অনুরোধটি প্রত্যাখ্যান করা হয়েছে এবং ব্যালেন্সটি আপনার অ্যাকাউন্টে ফেরত দেওয়া হয়েছে।")
+    for chat, mid in w.get("notif", []):
+        edit_message(chat, mid, wd_details(w, w["status"]))
+
+# ---- admin: Withdraw Methods (on/off, minimum, charge per method) ----
+def wd_admin_list():
+    rows = [[ib(f"{v[1]} — {'ON' if wd_on(k) else 'OFF'}", f"wm:{k}", wd_emoji(k), "success" if wd_on(k) else "danger")] for k, v in WD_M.items()]
+    rows.append([ib("Back", "admin_back", "6109360506319935223", "danger")])
+    return f"{PEM['view']} <b>Withdraw Methods</b>\nSelect a method:", {"inline_keyboard": rows}
+
+def wd_admin_detail(k):
+    v = WD_M[k]
+    t = (f"{PEM['gear']} <b>{v[1]}</b>\n\nStatus: <b>{'ON' if wd_on(k) else 'OFF'}</b>\nMinimum: <b>{wd_min(k):g}৳</b>\nCharge: <b>{wd_charge_raw(k)}</b>")
+    return t, {"inline_keyboard": [
+        [ib("Turn OFF" if wd_on(k) else "Turn ON", f"wmt:{k}", "6120639807698767375" if wd_on(k) else "6336942465328616971", "danger" if wd_on(k) else "success")],
+        [ib("Set Minimum", f"wmm:{k}", "6111799373434197692"), ib("Set Charge", f"wmc:{k}", "6111799373434197692")],
+        [ib("Set Emoji", f"wmi:{k}", wd_emoji(k))],
+        [ib("Back", "admin_withdraw_methods", "6109360506319935223", "danger")]]}
 
 
-def admin_keyboard() -> ReplyKeyboardMarkup:
-    lock_label = "🔓 রেফার লক: চালু" if is_refer_lock_enabled() else "🔒 রেফার লক: বন্ধ"
-    maint_label = "🛠 মেইনটেন্যান্স: চালু" if is_maintenance() else "🟢 মেইনটেন্যান্স: বন্ধ"
-    return ReplyKeyboardMarkup(
-        [
-            [styled_btn("📥 পেন্ডিং Excel (.xlsx)", "success"), styled_btn("📦 বাল্ক Approve/Reject", "success")],
-            [styled_btn("✏️ প্রাইজ এডিট", "primary"), styled_btn("🛟 সাপোর্ট এডিট", "primary")],
-            [styled_btn("📢 ব্রডকাস্ট", "primary"), styled_btn("🚫 ইউজার ব্যান/আনব্যান", "danger")],
-            [styled_btn("💾 ডেটাবেস ব্যাকআপ", "success"), styled_btn(maint_label, "danger")],
-            [styled_btn("➕ সাব-টাস্ক যোগ করুন", "success"), styled_btn("📋 সাব-টাস্ক তালিকা", "primary")],
-            [styled_btn("➕ প্রোডাক্ট যোগ করুন", "success"), styled_btn("📦 প্রোডাক্ট তালিকা / মুছুন", "primary")],
-            [styled_btn("🛍 পেন্ডিং অর্ডার", "primary"), styled_btn("💵 মিনিমাম উইথড্র সেট", "primary")],
-            [styled_btn("⚙️ রেফার বোনাস সেট", "primary"), styled_btn("➕ পেমেন্ট মেথড যোগ", "success")],
-            [styled_btn("📋 পেন্ডিং অ্যাকাউন্ট", "primary"), styled_btn("💳 পেন্ডিং উইথড্র", "primary")],
-            [styled_btn("✅ অ্যাকাউন্ট Approve/Reject", "success"), styled_btn("🧾 উইথড্র Approve/Reject", "success")],
-            [styled_btn(lock_label, "primary"), styled_btn("💵 ইউজার ব্যালেন্স সেট", "primary")],
-            [styled_btn("📊 বট স্ট্যাটাস", "primary"), styled_btn("❌ বাতিল", "danger")],
-        ],
-        resize_keyboard=True,
-    )
+# ---- User search (info + balance add / cut + ban / unban) ----
+def is_banned(uid):
+    return (not is_admin(uid)) and bool(users.get(uid, {}).get("banned"))
+
+def usr_find(q):
+    q = bn2en(q)
+    if re.fullmatch(r"\d{3,15}", q) and int(q) in users:
+        return int(q)
+    name = q.lstrip("@").lower()
+    if name:
+        for uid, u in users.items():
+            if str(u.get("username") or "").lower() == name:
+                return uid
+    return None
+
+def usr_info(uid):
+    u = users.get(uid, {})
+    banned = is_banned(uid)
+    cnt = lambda st: len([x for x in submissions if x["userId"] == uid and x["status"] == st])
+    refs = len([x for x in users.values() if x.get("referredBy") == uid])
+    t = (f"{PEM['user']} <b>ইউজার তথ্য (ID: <a href=\"tg://user?id={uid}\">{uid}</a>)</b>\n━━━━━━━━━━━━━━━━\n"
+         f"{PEM['user']} নাম: {html.escape(str(u.get('first_name') or 'N/A'))}\n"
+         f"{PEM['jd']} জয়েন ডেট: {join_date(u)}\n"
+         f"{PEM['msg']} ইউজার: {('@' + html.escape(u['username'])) if u.get('username') else 'N/A'}\n"
+         f"{PEM['bal']} ব্যালেন্স: {u.get('balance', 0):g} টাকা\n"
+         f"{PEM['earn']} মোট আয়: {u.get('totalEarned', 0):g} টাকা\n"
+         f"{PEM['group']} মোট রেফার : {refs}\n"
+         f"{PEM['ok']} সম্পন্ন টাস্ক: {cnt('approved')} টি\n"
+         f"{PEM['wait']} রিভিউ টাস্ক: {cnt('pending')} টি\n"
+         f"{PEM['no']} রিজেক্ট টাস্ক: {cnt('rejected')} টি\n"
+         f"{PEM['ban']} স্ট্যাটাস: {'ব্যান' if banned else 'সক্রিয়'}\n━━━━━━━━━━━━━━━━")
+    rows = [[ib("Add Balance", f"ub_add:{uid}", "6312260233171312151", "success"), ib("Cut Balance", f"ub_sub:{uid}", "6188343249791358585", "danger")]]
+    if not is_admin(uid):
+        rows.append([ib("Unban" if banned else "Ban", f"ub_ban:{uid}", "6120639807698767375", "success" if banned else "danger")])
+    return t, {"inline_keyboard": rows}
 
 
-# ==========================================
-# ৪. Menu Button ও /start সেটআপ
-# ==========================================
-async def post_init(application: Application):
-    commands = [BotCommand("start", "বট শুরু করুন ও প্রধান মেনু দেখুন")]
-    await application.bot.set_my_commands(commands)
-    await application.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+# --- task helpers (same rules as the earlier bot: generated names, validated inputs) ---
+TASK_PASS = "abdta@16"
+_U_FIRST = ['rahim', 'karim', 'sajal', 'arif', 'tanvir', 'shakil', 'rony', 'mim', 'rifat', 'tamim', 'hasan', 'anik', 'joy', 'fahim', 'rubel', 'sumon', 'emran', 'nabil', 'sakib', 'faisal', 'kamal', 'jamal', 'babul', 'sohel']
+_U_LAST = ['khan', 'ahmed', 'ali', 'islam', 'miah', 'sarker', 'hasan', 'rana']
+_FB_FIRST = _U_FIRST + ['sultana', 'ismail', 'sabbir']
+_FB_LAST = ['khan', 'ahmed', 'hossain', 'ali', 'islam', 'rahman', 'chowdhury', 'bhuiyan', 'shaikh', 'miah', 'talukder', 'patwary', 'sarker', 'mozumder']
+TASK_NAME = {"fb": "Facebook Cookies", "ig": "Instagram 2FA"}
 
+def default_password():
+    """Default password: abdta@<day of month> (Bangladesh time, UTC+6). Changes every day."""
+    day = datetime.now(timezone(timedelta(hours=6))).strftime("%d")
+    return f"abdta@{day}"
 
-async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    if is_user_banned(user.id):
-        await update.message.reply_text("🚫 আপনি অ্যাডমিন কর্তৃক ব্যানড আছেন।")
+def custom_password(k):
+    return (admin_settings.get("passwords") or {}).get(k) or ""
+
+def task_password(k):
+    # Admin-set password stays the same until the admin changes it; otherwise the daily default is used.
+    return custom_password(k) or default_password()
+
+def pw_panel():
+    t = f"{PEM['key']} <b>Password Settings</b>\n\n"
+    for k, label, em in (("ig", "Instagram", PEM["ig"]), ("fb", "Facebook", PEM["fb"])):
+        c = custom_password(k)
+        mode = "Custom" if c else "Default, changes daily"
+        t += f"{em} <b>{label}:</b> <code>{html.escape(task_password(k))}</code> ({mode})\n"
+    t += ("\nThis password is shown to users when they open the task. "
+          "A password you set stays the same until you change it. "
+          "Default format: <code>abdta@</code> + today's date.")
+    kb = {"inline_keyboard": [
+        [ib("Instagram Password", "pw_set:ig", em_premium("ig"), "success"), ib("Facebook Password", "pw_set:fb", em_premium("fb"), "success")],
+        [ib("Set Same for Both", "pw_set:both", "5429405838345265327", "primary")],
+        [ib("Reset to Default", "pw_reset", "6188343249791358585", "danger")],
+        [ib("Back", "admin_back", "6109360506319935223", "danger")]]}
+    return t, kb
+
+def gen_username():
+    used = {str(x.get("accUsername", "")).lower() for x in submissions}
+    for _ in range(30):
+        u = f"{random.choice(_U_FIRST)}_{random.choice(_U_LAST)}{random.randint(10, 999)}"
+        if len(u) <= 15 and u.lower() not in used:
+            return u
+    return f"{random.choice(_U_FIRST)}{random.randint(100, 9999)}"
+
+def gen_fb_name():
+    return random.choice(_FB_FIRST).capitalize(), random.choice(_FB_LAST).capitalize()
+
+def bn2en(t):
+    return str(t or "").translate(str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")).strip()
+
+def valid_2fa(key):
+    key = str(key or "").strip()
+    if not key or re.search(r"[^\x20-\x7E]", key):
+        return False
+    key = key.replace(" ", "")
+    return len(key) in (16, 24, 32) and re.fullmatch(r"[A-Za-z2-7]+", key) is not None
+
+def totp_codes(key):
+    try:
+        t = pyotp.TOTP(key)
+        return t.now(), t.at(int(time.time()) + 30)
+    except Exception:
+        return None, None
+
+def parse_cookies(raw):
+    raw = str(raw or "").strip()
+    if raw == "" or len(raw) > 3800 or re.search(r"[^\x20-\x7E\r\n\t]", raw):
+        return None
+    pairs = {}
+    if raw[0] in "[{":
+        try:
+            j = json.loads(raw)
+        except Exception:
+            return None
+        if isinstance(j, dict):
+            if "name" not in j:
+                return None
+            j = [j]
+        if not isinstance(j, list):
+            return None
+        for c in j:
+            if not isinstance(c, dict) or "name" not in c or "value" not in c or not isinstance(c["name"], str) or isinstance(c["value"], (dict, list)) or c["value"] is None:
+                return None
+            pairs[c["name"].strip()] = str(c["value"]).strip()
+    else:
+        raw = re.sub(r"[\r\n]+", ";", raw)
+        if "\t" in raw:
+            return None
+        for part in raw.split(";"):
+            part = part.strip()
+            if part == "":
+                continue
+            eq = part.find("=")
+            if eq <= 0:
+                return None
+            pairs[part[:eq].strip()] = part[eq + 1:].strip()
+    if not pairs:
+        return None
+    for k_, v_ in pairs.items():
+        if not re.fullmatch(r"[A-Za-z0-9_.\-]{1,64}", k_) or not re.fullmatch(r"[\x21-\x7E]{1,2048}", v_) or ";" in v_ or "|" in v_:
+            return None
+    return pairs
+
+def validate_fb_cookies(raw, uid):
+    c = parse_cookies(raw)
+    if c is None or "c_user" not in c or "xs" not in c:
+        return False
+    if not re.fullmatch(r"[0-9]{9,16}", c["c_user"]) or c["c_user"] != str(uid):
+        return False
+    if not re.fullmatch(r"[A-Za-z0-9%_.\-:+/=]{10,}", c["xs"]):
+        return False
+    return "; ".join(f"{a}={b}" for a, b in c.items())
+
+def admin_ids():
+    return [ADMIN_ID] + [a for a in admin_settings.get("admins", []) if a != ADMIN_ID]
+
+def start_task(chat_id, k):
+    price = rates["fb_cookies"] if k == "fb" else rates["ig_2fa"]
+    pw = html.escape(task_password(k))
+    if k == "fb":
+        fn, ln = gen_fb_name()
+        details = (f"{PEM['user']} First Name: <code>{fn}</code>\n{PEM['user']} Last Name: <code>{ln}</code>\n{PEM['key']} Password: <code>{pw}</code>")
+        txt = (f"{PEM['fb']} <b>নিচের দেওয়া তথ্যগুলো ব্যবহার করে ফেসবুক কুকিজ কাজ সম্পন্ন করুন এবং উপার্জন করুন ({price:.2f}৳)</b>\n\n{details}\n\n"
+               f"{PEM['fb']} উপরের ফার্স্ট নেম, লাস্ট নেম এবং পাসওয়ার্ড দিয়ে অ্যাকাউন্ট তৈরি করে <b>{html.escape(btn_label('send_uid'))}</b> বাটনে ক্লিক করুন।")
+        task = {"k": "fb", "platform": "FB Cookies", "providedDetails": f"First Name: {fn}\nLast Name: {ln}\nPassword: {task_password(k)}", "reward": rates["fb_cookies"], "password": task_password(k)}
+        kb = getFbActionMenu()
+    else:
+        un = gen_username()
+        details = f"{PEM['user']} Username: <code>{un}</code>\n{PEM['key']} Password: <code>{pw}</code>"
+        txt = (f"{PEM['ig']} <b>নিচের দেওয়া তথ্যগুলো ব্যবহার করে ইনস্টাগ্রাম কাজ সম্পন্ন করুন এবং উপার্জন করুন ({price:.2f}৳)</b>\n\n{details}\n\n"
+               f"{PEM['ig']} উপরের ইউজারনেম এবং পাসওয়ার্ড দিয়ে ইনস্টাগ্রাম অ্যাকাউন্ট খুলুন এবং ২এফএ অন করুন। তারপর নিচে <b>{html.escape(btn_label('set2fa'))}</b> বাটনে চাপ দিন।")
+        task = {"k": "ig", "platform": "Instagram 2FA", "providedDetails": f"Username: {un}\nPassword: {task_password(k)}", "reward": rates["ig_2fa"], "accUsername": un, "password": task_password(k)}
+        kb = getIgActionMenu()
+    res = send_message(chat_id, txt, reply_markup=kb)
+    try:
+        task["msg_id"] = res["result"]["message_id"]
+    except Exception:
+        pass
+    user_current_task[chat_id] = task
+    user_states[chat_id] = "main"
+
+def submit_task(chat_id, username):
+    task = user_current_task.get(chat_id)
+    k = (task or {}).get("k")
+    if not task or k not in ("fb", "ig"):
+        send_message(chat_id, f"{PEM['no']} Error, start again.", reply_markup=getMainMenu(chat_id))
+        user_states[chat_id] = "main"
         return
-    if is_maintenance() and not is_admin(user.id):
-        await update.message.reply_text("🛠 বটে আপডেটের কাজ চলছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।")
-        return
+    rec = {"id": str(uuid.uuid4())[:8], "userId": chat_id, "username": username, "platform": task["platform"],
+           "providedDetails": task["providedDetails"], "password": task.get("password", ""), "status": "pending",
+           "reward": task["reward"], "submittedAt": time.time()}
+    if k == "fb":
+        if "uid" not in task or "cookies" not in task:
+            send_message(chat_id, f"{PEM['no']} Error, start again.", reply_markup=getMainMenu(chat_id))
+            user_states[chat_id] = "main"
+            return
+        rec["uid"], rec["cookies"] = task["uid"], task["cookies"]
+        rec["userSubmission"] = f"UID: {task['uid']}\nCookies: {task['cookies']}"
+        ident, id_label = task["uid"], "UID"
+        if any(x.get("uid") == task["uid"] for x in submissions):
+            send_message(chat_id, f"{PEM['no']} এই UID দিয়ে ইতিমধ্যে একটি টাস্ক জমা দেওয়া হয়েছে!", reply_markup=getMainMenu(chat_id))
+            user_current_task.pop(chat_id, None); user_states[chat_id] = "main"
+            return
+    else:
+        if "key" not in task:
+            send_message(chat_id, f"{PEM['no']} Error, start again.", reply_markup=getMainMenu(chat_id))
+            user_states[chat_id] = "main"
+            return
+        rec["accUsername"], rec["key"] = task["accUsername"], task["key"]
+        rec["userSubmission"] = task["key"]
+        ident, id_label = task["accUsername"], "Username"
+    submissions.append(rec)
+    user_current_task.pop(chat_id, None)
+    user_states[chat_id] = "main"
+    save_db()
+    if task.get("msg_id"):
+        delete_message(chat_id, task["msg_id"])      # task details disappear after submit
+    em = PEM[k]
+    send_message(chat_id, f"{PEM['wait']} <b>Pending</b>\n{em} কাজ সফলভাবে সম্পন্ন হয়েছে এবং বর্তমান রিভিউতে রয়েছে, সব ঠিক থাকলে ৬ থেকে ৭২ ঘন্টার মধ্যে আপনার কাজের ব্যালেন্স একাউন্টে যোগ করে দেওয়া হবে।", reply_markup=getMainMenu(chat_id))
 
-    context.user_data.clear()
+
+def send_guide(chat_id, guide):
+    gtype = guide.get("type", "text")
+    fileId = guide.get("fileId", "")
+    caption = guide.get("caption", "")
+    if gtype == "text":
+        send_message(chat_id, guide.get("text", ""), auto=False)
+        return
+    method = {"photo": "sendPhoto", "video": "sendVideo", "audio": "sendAudio", "voice": "sendVoice", "document": "sendDocument"}.get(gtype)
+    if method:
+        api_call(method, {"chat_id": chat_id, gtype: fileId, "caption": caption, "parse_mode": "HTML"})
+
+
+def _handle_message(msg):
+    chat = msg.get("chat", {})
+    chat_id = chat.get("id")
+    if not chat_id: return
+    text = msg.get("text", "")
+    username = msg.get("from", {}).get("username", "")
+    first_name = msg.get("from", {}).get("first_name", "")
+    
     referrer_id = None
-    if context.args:
+    if text.startswith("/start ") and len(text.split()) > 1:
+        referrer_id = text.split()[1]
+
+    init_user(chat_id, username, first_name, referrer_id)
+    state = user_states.get(chat_id, "main")
+    if is_banned(chat_id):
+        send_message(chat_id, f"{PEM['ban']} <b>আপনাকে বট থেকে ব্যান করা হয়েছে।</b>")
+        return
+
+    if text.startswith("/start"):
+        user_states[chat_id] = "main"
+        ADMIN_MODE.pop(chat_id, None)
+        if not check_force_sub(chat_id):
+            ask_force_sub(chat_id)
+            return
+        ref_try_pay(chat_id)
+        send_message(chat_id, f"{PEM['smile']} <b>স্বাগতম {html.escape(str(users[chat_id].get('first_name') or 'User'))} !</b>\n{PEM['ok']} প্রয়োজনীয় সকল ফিচার ব্যবহার করতে নিচের বাটনে ক্লিক করুন।", reply_markup=getMainMenu(chat_id))
+        return
+
+    if not check_force_sub(chat_id):
+        ask_force_sub(chat_id)
+        return
+
+    if admin_dispatch(chat_id, text):
+        return
+
+    if is_btn(text, "cancel"):
+        if chat_id in user_current_task:
+            del user_current_task[chat_id]
+        send_message(chat_id, f"{PEM['no']} Cancelled.", reply_markup=getMainMenu(chat_id))
+        user_states[chat_id] = "main"
+        return
+
+    # Dynamic "How to work" button handler
+    if is_btn(text, "howto"):
+        task = user_current_task.get(chat_id)
+        if not task:
+            send_message(chat_id, f"{PEM['no']} Please select a work task first.", reply_markup=getMainMenu(chat_id))
+            return
+        
+        # Decide which guide to send based on current platform
+        guide_key = "igGuide" if task["platform"] == "Instagram 2FA" else "fbGuide"
+        guide = admin_settings.get(guide_key, {})
+        gtype = guide.get("type", "text")
+        fileId = guide.get("fileId", "")
+        caption = guide.get("caption", "")
+        
+        # Keep the relevant action menu open
+        rm = getIgActionMenu() if task["platform"] == "Instagram 2FA" else getFbActionMenu()
+        
+        if gtype == "text":
+            send_message(chat_id, guide.get("text", "গাইড সেট করা হয়নি।"), reply_markup=rm, auto=False)
+        elif gtype == "photo":
+            api_call("sendPhoto", {"chat_id": chat_id, "photo": fileId, "caption": caption, "parse_mode": "HTML", "reply_markup": rm})
+        elif gtype == "video":
+            api_call("sendVideo", {"chat_id": chat_id, "video": fileId, "caption": caption, "parse_mode": "HTML", "reply_markup": rm})
+        elif gtype == "audio":
+            api_call("sendAudio", {"chat_id": chat_id, "audio": fileId, "caption": caption, "parse_mode": "HTML", "reply_markup": rm})
+        elif gtype == "voice":
+            api_call("sendVoice", {"chat_id": chat_id, "voice": fileId, "caption": caption, "parse_mode": "HTML", "reply_markup": rm})
+        elif gtype == "document":
+            api_call("sendDocument", {"chat_id": chat_id, "document": fileId, "caption": caption, "parse_mode": "HTML", "reply_markup": rm})
+        return
+
+    # User States
+    if state == "admin_awaiting_broadcast":
+        success_count = 0
+        for uid in list(users.keys()):
+            res = api_call("copyMessage", {"chat_id": uid, "from_chat_id": chat_id, "message_id": msg.get("message_id")}) if msg.get("message_id") else {}
+            if not res.get("ok"):
+                res = send_message(uid, text, parse_mode="HTML", auto=False)
+            if res.get("ok"): success_count += 1
+            time.sleep(0.04)
+        send_message(chat_id, f"{PEM['ok']} Broadcast sent to {success_count} users.", reply_markup=getMainMenu(chat_id))
+        user_states[chat_id] = "main"
+        return
+
+    elif state.startswith("admin_awaiting_rate_"):
+        ptype = state.split("_")[3]
         try:
-            cand = int(context.args[0])
-            if cand != user.id:
-                referrer_id = cand
-        except ValueError:
-            referrer_id = None
-
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute("SELECT user_id FROM users WHERE user_id = ?", (user.id,))
-    exists = cur.fetchone()
-
-    bonus_awarded = False
-    bonus_locked = False
-    bonus_amount = get_refer_bonus()
-    lock_enabled = is_refer_lock_enabled()
-
-    if not exists:
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        cur.execute(
-            """
-            INSERT INTO users (user_id, username, full_name, balance, referred_by, refer_count, refer_bonus_paid, is_verified, is_banned, lang, joined_at)
-            VALUES (?, ?, ?, 0.0, ?, 0, 0, 0, 0, 'bn', ?)
-            """,
-            (user.id, user.username or "", user.full_name or "", referrer_id, now),
-        )
-        if referrer_id is not None:
-            cur.execute("SELECT user_id FROM users WHERE user_id = ?", (referrer_id,))
-            if cur.fetchone():
-                if not lock_enabled:
-                    cur.execute(
-                        "UPDATE users SET balance = balance + ?, refer_count = refer_count + 1 WHERE user_id = ?",
-                        (bonus_amount, referrer_id),
-                    )
-                    cur.execute("UPDATE users SET refer_bonus_paid = 1 WHERE user_id = ?", (user.id,))
-                    bonus_awarded = True
-                else:
-                    bonus_locked = True
-    conn.commit()
-    conn.close()
-
-    if bonus_awarded and referrer_id:
-        try:
-            await context.bot.send_message(
-                chat_id=referrer_id,
-                text=f"🎉 অভিনন্দন! আপনার রেফারে নতুন ইউজার যুক্ত হয়েছে। আপনি *{bonus_amount:.2f} টাকা* বোনাস পেয়েছেন!",
-                parse_mode="Markdown",
-            )
-        except Exception:
-            pass
-    elif bonus_locked and referrer_id:
-        try:
-            await context.bot.send_message(
-                chat_id=referrer_id,
-                text=(
-                    f"👤 আপনার রেফারে নতুন ইউজার যুক্ত হয়েছে।\n"
-                    f"🔒 রেফার বোনাস লক চালু আছে—ইউজার অন্তত ১টি অ্যাকাউন্ট Approve করলে "
-                    f"আপনি *{bonus_amount:.2f} টাকা* বোনাস পাবেন।"
-                ),
-                parse_mode="Markdown",
-            )
-        except Exception:
-            pass
-
-    lang = get_user_lang(user.id)
-    if lang == "en":
-        welcome_text = (
-            f"🏢 Welcome to the Main Menu, {user.first_name}! 👋\n\n"
-            "Complete tasks, buy proxies, and earn via referrals.\n"
-            f"Current referral bonus: *{bonus_amount:.2f} BDT* per referral."
-        )
-    else:
-        welcome_text = (
-            f"🏢 আপনাকে প্রধান মেনুতে ফিরিয়ে আনা হয়েছে!\n"
-            f"স্বাগতম, {user.first_name}! 👋\n\n"
-            "এখানে কাজ সম্পন্ন করে, প্রক্সি কিনে এবং রেফার করে আয় করতে পারবেন।\n"
-            f"বর্তমান রেফার বোনাস: *{bonus_amount:.2f} টাকা* প্রতি রেফারে।"
-        )
-    channel_url = get_setting("channel_url", "https://t.me/AdminSupport")
-    channel_markup = InlineKeyboardMarkup([
-        [InlineKeyboardButton("📢 অফিসিয়াল চ্যানেল" if lang != "en" else "📢 Official Channel", url=channel_url)]
-    ])
-    await update.message.reply_text(welcome_text, parse_mode="Markdown", reply_markup=channel_markup)
-    await update.message.reply_text("🏢 **প্রধান মেনু:**", parse_mode="Markdown", reply_markup=main_keyboard(user.id))
-
-
-# ==========================================
-# ৫. অ্যাডমিন ইনলাইন বাটন ও কমান্ডসমূহ
-# ==========================================
-async def admin_inline_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    if not query or not query.data:
-        return
-    if query.data.startswith("copy_2fa:"):
-        await query.answer()
-        code_val = query.data.replace("copy_2fa:", "", 1)
-        await query.message.reply_text(f"`{code_val}`", parse_mode="Markdown")
+            new_rate = float(text)
+            if new_rate < 0: raise ValueError
+            if ptype == "ig": rates["ig_2fa"] = new_rate
+            if ptype == "fb": rates["fb_cookies"] = new_rate
+            save_db()
+            send_message(chat_id, f"{PEM['ok']} Rate updated to ৳{new_rate:.2f}.", reply_markup=getMainMenu(chat_id))
+            user_states[chat_id] = "main"
+        except:
+            send_message(chat_id, f"{PEM['no']} Invalid rate. Enter a valid number:")
         return
 
-    if not is_admin(query.from_user.id):
-        await query.answer("⛔ শুধু অ্যাডমিন!", show_alert=True)
-        return
-
-    await query.answer()
-    action, item_id = query.data.split(":", 1)
-
-    if action == "app_acc":
-        await process_account_decision_silent(query.message, context, item_id, "approved")
-    elif action == "rej_acc":
-        await process_account_decision_silent(query.message, context, item_id, "rejected")
-    elif action == "app_wd":
-        await process_withdraw_decision_silent(query.message, context, item_id, "approved")
-    elif action == "rej_wd":
-        await process_withdraw_decision_silent(query.message, context, item_id, "rejected")
-
-
-async def process_account_decision_silent(message_obj, context: ContextTypes.DEFAULT_TYPE, sub_id_str: str, decision: str):
-    try:
-        sub_id = int(sub_id_str)
-    except ValueError:
-        await message_obj.reply_text("❌ সঠিক ID দিন।")
-        return
-
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute("SELECT user_id, platform, reward, status FROM account_submissions WHERE id = ?", (sub_id,))
-    row = cur.fetchone()
-    if not row:
-        conn.close()
-        await message_obj.reply_text(f"❌ সাবমিশন #{sub_id} পাওয়া যায়নি।")
-        return
-
-    user_id, platform, reward, current_status = row
-    if current_status != "pending":
-        conn.close()
-        await message_obj.reply_text(f"⚠️ সাবমিশন #{sub_id} আগে থেকেই `{current_status}`।", parse_mode="Markdown")
-        return
-
-    cur.execute("UPDATE account_submissions SET status = ? WHERE id = ?", (decision, sub_id))
-    if decision == "approved" and reward > 0:
-        cur.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (reward, user_id))
-    conn.commit()
-    conn.close()
-
-    if decision == "approved":
-        await try_release_refer_bonus(user_id, context)
-        status_bn = "✅ Approved"
-        user_msg = f"🎉 আপনার *{platform}* অ্যাকাউন্ট (#{sub_id}) **Approve** হয়েছে!\n💰 *{reward:.2f} টাকা* ব্যালেন্সে যোগ হয়েছে।"
-    else:
-        status_bn = "❌ Rejected"
-        user_msg = f"দুঃখিত, আপনার *{platform}* অ্যাকাউন্ট (#{sub_id}) **Reject** করা হয়েছে।"
-
-    await message_obj.reply_text(f"সাবমিশন #{sub_id}: {status_bn}")
-    try:
-        await context.bot.send_message(chat_id=user_id, text=user_msg, parse_mode="Markdown")
-    except Exception:
-        pass
-
-
-async def process_withdraw_decision_silent(message_obj, context: ContextTypes.DEFAULT_TYPE, wd_id_str: str, decision: str):
-    try:
-        wd_id = int(wd_id_str)
-    except ValueError:
-        await message_obj.reply_text("❌ সঠিক উইথড্র ID দিন।")
-        return
-
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute("SELECT user_id, method, account_number, amount, status FROM withdrawals WHERE id = ?", (wd_id,))
-    row = cur.fetchone()
-    if not row:
-        conn.close()
-        await message_obj.reply_text(f"❌ উইথড্র #{wd_id} পাওয়া যায়নি।")
-        return
-
-    user_id, method, number, amount, current_status = row
-    if current_status != "pending":
-        conn.close()
-        await message_obj.reply_text(f"⚠️ উইথড্র #{wd_id} আগে থেকেই `{current_status}`।", parse_mode="Markdown")
-        return
-
-    cur.execute("UPDATE withdrawals SET status = ? WHERE id = ?", (decision, wd_id))
-    if decision == "rejected":
-        cur.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (amount, user_id))
-    conn.commit()
-    conn.close()
-
-    if decision == "approved":
-        status_bn = "✅ Approved"
-        user_msg = (
-            f"✅ Payout Completed!\nUser: `{user_id}`\n"
-            f"Amount: {amount:.2f} BDT\nMethod: {method}\nAccount: `{number}`"
-        )
-        # পেমেন্ট প্রুফ চ্যানেলে অটো পোস্ট
-        proof_ch = get_setting("proof_channel", "").strip()
-        if proof_ch:
-            masked_num = number[:3] + "****" + number[-2:] if len(number) >= 5 else "***"
-            try:
-                await context.bot.send_message(
-                    chat_id=proof_ch,
-                    text=(
-                        f"✅ **নতুন পেমেন্ট সফল!**\n"
-                        f"━━━━━━━━━━━━━━━━━━━━\n"
-                        f"💰 পরিমাণ: *{amount:.2f} BDT*\n"
-                        f"💳 মেথড: *{method}*\n"
-                        f"📱 নম্বর: `{masked_num}`\n"
-                        f"🆔 অর্ডার: `#{wd_id}`"
-                    ),
-                    parse_mode="Markdown",
-                )
-            except Exception:
-                pass
-    else:
-        status_bn = "❌ Rejected (রিফান্ড হয়েছে)"
-        user_msg = f"❌ আপনার উইথড্র (#{wd_id}) **Reject** হয়েছে। {amount:.2f}৳ ব্যালেন্সে ফেরত দেওয়া হয়েছে।"
-
-    await message_obj.reply_text(f"উইথড্র #{wd_id}: {status_bn}")
-    try:
-        await context.bot.send_message(chat_id=user_id, text=user_msg, parse_mode="Markdown")
-    except Exception:
-        pass
-
-
-async def export_pending_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_admin(update.effective_user.id):
-        return
-    excel_buf, count = generate_pending_excel()
-    if not excel_buf:
-        await update.message.reply_text("⚠️ বর্তমানে কোনো পেন্ডিং অ্যাকাউন্ট নেই।", reply_markup=admin_keyboard())
-        return
-    filename = f"pending_accounts_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
-    await update.message.reply_document(
-        document=excel_buf,
-        filename=filename,
-        caption=f"📥 মোট **{count} টি** পেন্ডিং অ্যাকাউন্ট এক্সপোর্ট করা হয়েছে।",
-        parse_mode="Markdown",
-        reply_markup=admin_keyboard(),
-    )
-
-
-async def set_proof_channel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_admin(update.effective_user.id):
-        return
-    if not context.args:
-        await update.message.reply_text("ব্যবহার: `/set_proof_channel @YourProofChannel`", parse_mode="Markdown")
-        return
-    set_setting("proof_channel", context.args[0].strip())
-    await update.message.reply_text(f"✅ পেমেন্ট প্রুফ চ্যানেল সেট হয়েছে: {context.args[0].strip()}", reply_markup=admin_keyboard())
-
-
-async def approve_acc_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if is_admin(update.effective_user.id) and context.args:
-        await process_account_decision_silent(update.message, context, context.args[0], "approved")
-
-
-async def reject_acc_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if is_admin(update.effective_user.id) and context.args:
-        await process_account_decision_silent(update.message, context, context.args[0], "rejected")
-
-
-async def approve_wd_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if is_admin(update.effective_user.id) and context.args:
-        await process_withdraw_decision_silent(update.message, context, context.args[0], "approved")
-
-
-async def reject_wd_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if is_admin(update.effective_user.id) and context.args:
-        await process_withdraw_decision_silent(update.message, context, context.args[0], "rejected")
-
-
-async def view_acc_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_admin(update.effective_user.id) or not context.args:
-        return
-    try:
-        sub_id = int(context.args[0])
-    except ValueError:
-        return
-    conn = sqlite3.connect(DB_PATH)
-    row = conn.execute(
-        "SELECT user_id, platform, account_username, account_password, two_fa_key, two_fa_code, cookies_data, reward, status FROM account_submissions WHERE id = ?",
-        (sub_id,),
-    ).fetchone()
-    conn.close()
-    if not row:
-        await update.message.reply_text(f"❌ সাবমিশন #{sub_id} পাওয়া যায়নি।")
-        return
-    uid, plat, u_acc, p_acc, key2fa, code2fa, cookies, rew, st = row
-    await update.message.reply_text(
-        f"📄 **সাবমিশন #{sub_id}:**\n👤 ইউজার: `{uid}`\n📌 টাস্ক: {plat} ({rew:.2f}৳) | `{st}`\n"
-        f"🆔 User: `{u_acc}`\n🛡 Pass: `{p_acc}`\n🔑 2FA: `{key2fa or 'N/A'}`\n🔢 Code: `{code2fa or 'N/A'}`\n"
-        f"🍪 **Cookies:**\n`{cookies or 'দেওয়া হয়নি'}`",
-        parse_mode="Markdown",
-    )
-
-
-async def del_prod_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_admin(update.effective_user.id) or not context.args:
-        return
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("DELETE FROM products WHERE id = ?", (int(context.args[0]),))
-    conn.commit()
-    conn.close()
-    await update.message.reply_text(f"🗑 প্রোডাক্ট #{context.args[0]} ডিলিট হয়েছে।", reply_markup=admin_keyboard())
-
-
-async def del_task_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_admin(update.effective_user.id) or not context.args:
-        return
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("DELETE FROM sub_tasks WHERE id = ?", (int(context.args[0]),))
-    conn.commit()
-    conn.close()
-    await update.message.reply_text(f"🗑 সাব-টাস্ক #{context.args[0]} ডিলিট হয়েছে।", reply_markup=admin_keyboard())
-
-
-async def deliver_order_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_admin(update.effective_user.id) or len(context.args) < 2:
-        return
-    oid = int(context.args[0])
-    delivery_data = " ".join(context.args[1:])
-    conn = sqlite3.connect(DB_PATH)
-    row = conn.execute("SELECT user_id, product_name, status FROM product_orders WHERE id = ?", (oid,)).fetchone()
-    if not row or row[2] != "pending":
-        conn.close()
-        return
-    conn.execute("UPDATE product_orders SET status = 'delivered', delivery_note = ? WHERE id = ?", (delivery_data, oid))
-    conn.commit()
-    conn.close()
-    await update.message.reply_text(f"✅ অর্ডার #{oid} ডেলিভার হয়েছে।", reply_markup=admin_keyboard())
-    try:
-        await context.bot.send_message(
-            chat_id=row[0],
-            text=f"🎉 অর্ডার **#{oid}** ({row[1]}) ডেলিভার হয়েছে!\n📦 `{delivery_data}`",
-            parse_mode="Markdown",
-        )
-    except Exception:
-        pass
-
-
-async def cancel_order_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_admin(update.effective_user.id) or not context.args:
-        return
-    oid = int(context.args[0])
-    conn = sqlite3.connect(DB_PATH)
-    row = conn.execute("SELECT user_id, product_id, product_name, price, status FROM product_orders WHERE id = ?", (oid,)).fetchone()
-    if not row or row[4] != "pending":
-        conn.close()
-        return
-    conn.execute("UPDATE product_orders SET status = 'cancelled' WHERE id = ?", (oid,))
-    conn.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (row[3], row[0]))
-    conn.execute("UPDATE products SET stock = stock + 1 WHERE id = ?", (row[1],))
-    conn.commit()
-    conn.close()
-    await update.message.reply_text(f"❌ অর্ডার #{oid} বাতিল ও রিফান্ড হয়েছে।", reply_markup=admin_keyboard())
-
-
-async def set_channel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if is_admin(update.effective_user.id) and context.args:
-        set_setting("channel_url", context.args[0].strip())
-        await update.message.reply_text(f"✅ চ্যানেল লিংক আপডেট: {context.args[0].strip()}", reply_markup=admin_keyboard())
-
-
-async def set_support_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if is_admin(update.effective_user.id) and context.args:
-        set_setting("support_contact", context.args[0].strip())
-        await update.message.reply_text(f"✅ সাপোর্ট আপডেট: {context.args[0].strip()}", reply_markup=admin_keyboard())
-
-
-# ==========================================
-# ৬. মূল মেসেজ ও স্টেট হ্যান্ডলার
-# ==========================================
-async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.message or not update.message.text:
-        return
-
-    user = update.effective_user
-    if is_user_banned(user.id):
-        await update.message.reply_text("🚫 আপনি অ্যাডমিন কর্তৃক ব্যানড আছেন।")
-        return
-    if is_maintenance() and not is_admin(user.id):
-        await update.message.reply_text("🛠 বটে আপডেটের কাজ চলছে। অনুগ্রহ করে কিছুক্ষণ পর চেষ্টা করুন।")
-        return
-
-    text = update.message.text.strip()
-    state = context.user_data.get("state")
-
-    if text in ["❌ বাতিল", "❌ Cancel"]:
-        context.user_data.clear()
-        await update.message.reply_text("🏢 আপনাকে প্রধান মেনুতে ফিরিয়ে আনা হয়েছে!", reply_markup=main_keyboard(user.id))
-        return
-
-    if text in ["⬅️ ফিরে যান", "⬅️ Go Back", "⬅️ Back"]:
-        context.user_data.clear()
-        await update.message.reply_text("🖍 **যেকোনো একটি কাজ সিলেক্ট করুন** 🔻", parse_mode="Markdown", reply_markup=platform_keyboard(user.id))
-        return
-
-    # ---------- ১) 2FA ও কুকিজ ফ্লো (ডুপ্লিকেট চেকার সহ) ----------
-    if text in ["🔐 2FA Set", "2FA Set"]:
-        if state not in ["awaiting_2fa_set_click", "awaiting_2fa_submit"]:
-            await update.message.reply_text("⚠️ আগে 📋 কাজ থেকে একটি টাস্ক সিলেক্ট করুন।", reply_markup=main_keyboard(user.id))
-            return
-        context.user_data["state"] = "awaiting_2fa_key_input"
-        await update.message.reply_text(
-            "☑️ **2FA Key টি দিন:** ⤵️\n_(যেমন: `JBSWY3DPEHPK3PXP`)_",
-            parse_mode="Markdown",
-            reply_markup=ReplyKeyboardMarkup([[styled_btn("⬅️ ফিরে যান", "danger")]], resize_keyboard=True),
-        )
-        return
-
-    if state == "awaiting_2fa_key_input":
-        two_fa_key = text.replace(" ", "").upper()
-        if len(two_fa_key) < 6:
-            await update.message.reply_text("❌ সঠিক 2FA Secret Key দিন।")
-            return
-        if is_duplicate_submission(two_fa_key=two_fa_key):
-            await update.message.reply_text("⚠️ এই **2FA Key** আগে একবার জমা দেওয়া হয়েছে! নতুন 2FA Key দিন।", parse_mode="Markdown")
-            return
-
-        generated_code = generate_totp_code(two_fa_key)
-        context.user_data["two_fa_key"] = two_fa_key
-        context.user_data["two_fa_code"] = generated_code
-        context.user_data["state"] = "awaiting_cookies_input"
-
-        platform_name = context.user_data.get("task_platform", "Account")
-        copy_markup = InlineKeyboardMarkup([[InlineKeyboardButton(f"📋 {generated_code}", callback_data=f"copy_2fa:{generated_code}")]])
-        await update.message.reply_text("☑️ **2FA ঠিক আছে! নিচের বাটনে চাপ দিয়ে কোডটি কপি করুন:**", parse_mode="Markdown", reply_markup=copy_markup)
-        await update.message.reply_text(
-            f"☑️ **নিচে আপনার {platform_name} অ্যাকাউন্টের কুকিজ পেস্ট করুন** ⤵️",
-            parse_mode="Markdown",
-            reply_markup=ReplyKeyboardMarkup([[styled_btn("❌ বাতিল", "danger")]], resize_keyboard=True),
-        )
-        return
-
-    if state == "awaiting_cookies_input":
-        if len(text) < 5:
-            await update.message.reply_text("❌ সঠিক একাউন্ট কুকিজ দিন।")
-            return
-        if is_duplicate_submission(cookies_data=text):
-            await update.message.reply_text("⚠️ এই **Cookies** আগে একবার জমা দেওয়া হয়েছে! নতুন কুকিজ দিন।", parse_mode="Markdown")
-            return
-
-        platform = context.user_data.get("task_title", "Twitter 2FA+Cook")
-        acc_user = context.user_data.get("gen_username", "")
-        acc_pass = context.user_data.get("gen_password", "")
-        two_fa_key = context.user_data.get("two_fa_key", "")
-        two_fa_code = context.user_data.get("two_fa_code", "")
-        reward = float(context.user_data.get("task_rate_bdt", 0.0))
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-        conn = sqlite3.connect(DB_PATH)
-        cur = conn.cursor()
-        cur.execute(
-            """
-            INSERT INTO account_submissions
-            (user_id, platform, task_type, account_username, account_password, two_fa_key, two_fa_code, cookies_data, reward, status, created_at)
-            VALUES (?, ?, 'auto_2fa_cook', ?, ?, ?, ?, ?, ?, 'pending', ?)
-            """,
-            (user.id, platform, acc_user, acc_pass, two_fa_key, two_fa_code, text, reward, now),
-        )
-        sub_id = cur.lastrowid
-        conn.commit()
-        conn.close()
-
-        context.user_data.clear()
-        await update.message.reply_text(
-            f"✅ **আপনার কাজ সফলভাবে জমা হয়েছে!**\n🆔 সাবমিশন: `#{sub_id}`\n📌 কাজ: *{platform}*\n💰 সম্ভাব্য আয়: *{reward:.2f} ৳*",
-            parse_mode="Markdown",
-            reply_markup=main_keyboard(user.id),
-        )
-
-        inline_adm = InlineKeyboardMarkup([
-            [
-                InlineKeyboardButton("✅ Approve", callback_data=f"app_acc:{sub_id}"),
-                InlineKeyboardButton("❌ Reject", callback_data=f"rej_acc:{sub_id}"),
-            ]
-        ])
-        for admin_id in ADMIN_IDS:
-            try:
-                await context.bot.send_message(
-                    chat_id=admin_id,
-                    text=(
-                        f"📥 **নতুন 2FA+Cookies সাবমিশন (#{sub_id})**\n"
-                        f"ইউজার: `{user.id}` (@{user.username or 'N/A'})\n"
-                        f"টাস্ক: {platform} ({reward:.2f}৳)\n"
-                        f"User: `{acc_user}` | Pass: `{acc_pass}`\n"
-                        f"2FA: `{two_fa_key}` | দেখতে: `/view_acc {sub_id}`"
-                    ),
-                    parse_mode="Markdown",
-                    reply_markup=inline_adm,
-                )
-            except Exception:
-                pass
-        return
-
-    if text in ["▶️ কিভাবে কাজ করব", "▶️ How to Work"]:
-        tut_url = context.user_data.get("tutorial_link") or get_setting("tutorial_url", "https://t.me/AdminSupport")
-        await update.message.reply_text(f"📖 ভিডিও টিউটোরিয়াল / গাইড: {tut_url}")
-        return
-
-    if state == "awaiting_normal_username":
-        context.user_data["normal_username"] = text
-        context.user_data["state"] = "awaiting_normal_password"
-        await update.message.reply_text("এখন অ্যাকাউন্টের **Password** দিন:", parse_mode="Markdown")
-        return
-
-    if state == "awaiting_normal_password":
-        platform = context.user_data.get("task_title", "Account")
-        acc_user = context.user_data.get("normal_username", "")
-        reward = float(context.user_data.get("task_rate_bdt", 0.0))
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-        conn = sqlite3.connect(DB_PATH)
-        cur = conn.cursor()
-        cur.execute(
-            "INSERT INTO account_submissions (user_id, platform, task_type, account_username, account_password, reward, status, created_at) VALUES (?, ?, 'normal', ?, ?, ?, 'pending', ?)",
-            (user.id, platform, acc_user, text, reward, now),
-        )
-        sub_id = cur.lastrowid
-        conn.commit()
-        conn.close()
-
-        context.user_data.clear()
-        await update.message.reply_text(f"⏳ অ্যাডমিন প্যানেলে পাঠানো হয়েছে! (*{platform}* #{sub_id})", parse_mode="Markdown", reply_markup=main_keyboard(user.id))
-        inline_adm = InlineKeyboardMarkup([
-            [InlineKeyboardButton("✅ Approve", callback_data=f"app_acc:{sub_id}"), InlineKeyboardButton("❌ Reject", callback_data=f"rej_acc:{sub_id}")]
-        ])
-        for admin_id in ADMIN_IDS:
-            try:
-                await context.bot.send_message(
-                    chat_id=admin_id,
-                    text=f"📥 নতুন সাবমিশন (#{sub_id})\nইউজার: `{user.id}`\nটাস্ক: {platform} ({reward:.2f}৳)\nUser: `{acc_user}` | Pass: `{text}`",
-                    parse_mode="Markdown",
-                    reply_markup=inline_adm,
-                )
-            except Exception:
-                pass
-        return
-
-    # ---------- ২) উইথড্র স্টেটসমূহ ----------
-    if state == "awaiting_withdraw_number":
-        context.user_data["wd_number"] = text
-        context.user_data["state"] = "awaiting_withdraw_amount"
-        min_wd = get_min_withdraw()
-        await update.message.reply_text(f"কত টাকা উত্তোলন করতে চান? (সর্বনিম্ন: *{min_wd:.0f} টাকা*)", parse_mode="Markdown")
-        return
-
-    if state == "awaiting_withdraw_amount":
-        try:
-            amount = float(text)
-        except ValueError:
-            await update.message.reply_text("❌ সঠিক সংখ্যা লিখুন।")
-            return
-        min_wd = get_min_withdraw()
-        if amount < min_wd:
-            await update.message.reply_text(f"❌ সর্বনিম্ন উইথড্র লিমিট *{min_wd:.0f} টাকা*।", parse_mode="Markdown")
-            return
-
-        method = context.user_data.get("wd_method")
-        number = context.user_data.get("wd_number")
-        conn = sqlite3.connect(DB_PATH)
-        cur = conn.cursor()
-        bal = float((cur.execute("SELECT balance FROM users WHERE user_id = ?", (user.id,)).fetchone() or [0.0])[0])
-        if amount > bal:
-            conn.close()
-            await update.message.reply_text(f"❌ পর্যাপ্ত ব্যালেন্স নেই। বর্তমান: {bal:.2f}৳")
-            return
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        cur.execute("UPDATE users SET balance = balance - ? WHERE user_id = ?", (amount, user.id))
-        cur.execute("INSERT INTO withdrawals (user_id, method, account_number, amount, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)", (user.id, method, number, amount, now))
-        wd_id = cur.lastrowid
-        conn.commit()
-        conn.close()
-
-        context.user_data.clear()
-        await update.message.reply_text(f"⏳ উইথড্র রিকোয়েস্ট (#{wd_id}) পাঠানো হয়েছে!\n{method}: `{number}` | {amount:.2f}৳", parse_mode="Markdown", reply_markup=main_keyboard(user.id))
-        inline_wd = InlineKeyboardMarkup([
-            [InlineKeyboardButton("✅ Approve", callback_data=f"app_wd:{wd_id}"), InlineKeyboardButton("❌ Reject", callback_data=f"rej_wd:{wd_id}")]
-        ])
-        for admin_id in ADMIN_IDS:
-            try:
-                await context.bot.send_message(
-                    chat_id=admin_id,
-                    text=f"💳 নতুন উইথড্র (#{wd_id})\nইউজার: `{user.id}`\n{method}: `{number}` | {amount:.2f}৳",
-                    parse_mode="Markdown",
-                    reply_markup=inline_wd,
-                )
-            except Exception:
-                pass
-        return
-
-    # ---------- ৩) Admin স্টেটসমূহ ----------
-    if is_admin(user.id):
-        if state == "admin_broadcast":
-            conn = sqlite3.connect(DB_PATH)
-            users_list = [r[0] for r in conn.execute("SELECT user_id FROM users").fetchall()]
-            conn.close()
-            sent = 0
-            for uid in users_list:
-                try:
-                    await context.bot.send_message(chat_id=uid, text=f"📢 **নোটিশ:**\n\n{text}", parse_mode="Markdown")
-                    sent += 1
-                except Exception:
-                    pass
-            context.user_data.clear()
-            await update.message.reply_text(f"✅ মোট **{sent} জন** ইউজারকে ব্রডকাস্ট পাঠানো হয়েছে!", parse_mode="Markdown", reply_markup=admin_keyboard())
-            return
-
-        if state == "admin_bulk_acc":
-            parts = text.split(maxsplit=1)
-            if len(parts) != 2 or parts[0].lower() not in ["approve", "reject"]:
-                await update.message.reply_text("❌ ফরম্যাট: `approve 1,2,3` অথবা `reject 4,5`", parse_mode="Markdown")
+    elif state.startswith(("admin_awaiting_ch_", "admin_awaiting_sp_")):
+        kind = "ch" if state.startswith("admin_awaiting_ch_") else "sp"
+        key = KIND[kind][3]
+        part = state.split("_", 3)[3]            # name | add | edit:<n> | ren:<n>
+        if part == "name" or part.startswith("ren:"):
+            nm = html.escape(text.strip())[:40]
+            if not nm or text.strip().startswith("/"):
+                send_message(chat_id, f"{PEM['no']} Send a button name (e.g. Official Channel):", reply_markup=getCancelMenu())
                 return
-            decision = "approved" if parts[0].lower() == "approve" else "rejected"
-            ids = [x.strip() for x in parts[1].replace(" ", ",").split(",") if x.strip().isdigit()]
-            context.user_data.clear()
-            for sid in ids:
-                await process_account_decision_silent(update.message, context, sid, decision)
-            await update.message.reply_text(f"✅ বাল্ক প্রসেস সম্পন্ন ({len(ids)} টি ID)।", reply_markup=admin_keyboard())
-            return
-
-        if state == "admin_ban_user":
-            parts = text.split()
-            if len(parts) != 2 or parts[0].lower() not in ["ban", "unban"]:
-                await update.message.reply_text("❌ ফরম্যাট: `ban USER_ID` বা `unban USER_ID`", parse_mode="Markdown")
+            if part == "name":
+                user_temp_data[chat_id] = {"link_name": nm}
+                send_message(chat_id, "Send the public channel username (e.g. @mychannel). The bot must be an admin of that channel:" if kind == "ch"
+                             else "Send the support link (https://t.me/yourname or @yourname):", reply_markup=getCancelMenu())
+                user_states[chat_id] = f"admin_awaiting_{kind}_add"
                 return
-            ban_val = 1 if parts[0].lower() == "ban" else 0
-            conn = sqlite3.connect(DB_PATH)
-            conn.execute("UPDATE users SET is_banned = ? WHERE user_id = ?", (ban_val, int(parts[1])))
-            conn.commit()
-            conn.close()
-            context.user_data.clear()
-            await update.message.reply_text(f"✅ ইউজার `{parts[1]}` {'ব্যান' if ban_val else 'আনব্যান'} করা হয়েছে।", parse_mode="Markdown", reply_markup=admin_keyboard())
+            lst = join_channel_items() if kind == "ch" else support_items()
+            idx = int(part.split(":")[1])
+            if idx < len(lst):
+                lst[idx]["name"] = nm
+            save_db()
+            user_states[chat_id] = "main"
+            t, kb = link_detail(kind, idx)
+            send_message(chat_id, f"{PEM['ok']} Saved.", reply_markup=getMainMenu(chat_id))
+            send_message(chat_id, t, reply_markup=kb)
             return
-
-        if state == "admin_set_min_wd":
-            try:
-                val = float(text)
-                set_setting("min_withdraw", str(val))
-                context.user_data.clear()
-                await update.message.reply_text(f"✅ মিনিমাম উইথড্র *{val:.2f} টাকা* সেট হয়েছে।", parse_mode="Markdown", reply_markup=admin_keyboard())
-            except ValueError:
-                await update.message.reply_text("❌ সঠিক সংখ্যা লিখুন।")
-            return
-
-        if state == "admin_edit_task_price":
-            parts = text.split()
-            if len(parts) < 2:
-                await update.message.reply_text("❌ ফরম্যাট: `TASK_ID BDT_RATE USD_RATE`", parse_mode="Markdown")
+        if kind == "ch":
+            val = norm_channel(text)
+            if not val:
+                send_message(chat_id, f"{PEM['no']} Invalid channel. Send the public channel username like @mychannel:", reply_markup=getCancelMenu())
                 return
-            try:
-                tid, rate_bdt = int(parts[0]), float(parts[1])
-                rate_usd = float(parts[2]) if len(parts) >= 3 else 0.0
-            except ValueError:
-                await update.message.reply_text("❌ সঠিক সংখ্যা দিন।")
+            chk = api_call("getChatMember", {"chat_id": val, "user_id": bot_id}) if bot_id else {}
+            if not (chk.get("ok") and chk.get("result", {}).get("status") in ("administrator", "creator")):
+                send_message(chat_id, f"{PEM['no']} I cannot verify {val}. Add this bot as an ADMIN of the channel and send the username again:", reply_markup=getCancelMenu())
                 return
-            conn = sqlite3.connect(DB_PATH)
-            cur = conn.cursor()
-            cur.execute("UPDATE sub_tasks SET rate_bdt = ?, rate_usd = ? WHERE id = ?", (rate_bdt, rate_usd, tid))
-            updated = cur.rowcount
-            conn.commit()
-            conn.close()
-            context.user_data.clear()
-            await update.message.reply_text(f"✅ টাস্ক #{tid} আপডেট: *{rate_bdt:.2f}৳* (`${rate_usd:.3f}`)" if updated else "❌ ID পাওয়া যায়নি।", parse_mode="Markdown", reply_markup=admin_keyboard())
-            return
-
-        if state == "admin_edit_support":
-            set_setting("support_contact", text.strip())
-            context.user_data.clear()
-            await update.message.reply_text(f"✅ সাপোর্ট আপডেট হয়েছে: `{text.strip()}`", parse_mode="Markdown", reply_markup=admin_keyboard())
-            return
-
-        if state == "admin_add_subtask_platform":
-            context.user_data["st_platform"] = text
-            context.user_data["state"] = "admin_add_subtask_title"
-            await update.message.reply_text("📝 সাব-টাস্কের **নাম** লিখুন:", parse_mode="Markdown")
-            return
-
-        if state == "admin_add_subtask_title":
-            context.user_data["st_title"] = text
-            context.user_data["state"] = "admin_add_subtask_rate_bdt"
-            await update.message.reply_text("💰 রেট **(টাকায়)** লিখুন:", parse_mode="Markdown")
-            return
-
-        if state == "admin_add_subtask_rate_bdt":
-            context.user_data["st_rate_bdt"] = float(text)
-            context.user_data["state"] = "admin_add_subtask_rate_usd"
-            await update.message.reply_text("💵 রেট **(USD ডলারে)** লিখুন (না থাকলে `0`):", parse_mode="Markdown")
-            return
-
-        if state == "admin_add_subtask_rate_usd":
-            context.user_data["st_rate_usd"] = float(text)
-            context.user_data["state"] = "admin_add_subtask_mode"
-            await update.message.reply_text("⚙️ মোড: `1` = অটো 2FA+Cook | `2` = ম্যানুয়াল", parse_mode="Markdown")
-            return
-
-        if state == "admin_add_subtask_mode":
-            mode = "auto_2fa_cook" if text.strip() == "1" else "normal"
-            conn = sqlite3.connect(DB_PATH)
-            conn.execute("INSERT INTO sub_tasks (platform, title, rate_bdt, rate_usd, task_mode) VALUES (?, ?, ?, ?, ?)",
-                         (context.user_data["st_platform"], context.user_data["st_title"], context.user_data["st_rate_bdt"], context.user_data["st_rate_usd"], mode))
-            conn.commit()
-            conn.close()
-            context.user_data.clear()
-            await update.message.reply_text("✅ নতুন সাব-টাস্ক যোগ হয়েছে!", reply_markup=admin_keyboard())
-            return
-
-        if state == "admin_add_prod_name":
-            context.user_data["prod_name"] = text
-            context.user_data["state"] = "admin_add_prod_price"
-            await update.message.reply_text("💰 দাম (টাকায়) লিখুন:")
-            return
-
-        if state == "admin_add_prod_price":
-            context.user_data["prod_price"] = float(text)
-            context.user_data["state"] = "admin_add_prod_stock"
-            await update.message.reply_text("📦 স্টক সংখ্যা লিখুন:")
-            return
-
-        if state == "admin_add_prod_stock":
-            context.user_data["prod_stock"] = int(text)
-            context.user_data["state"] = "admin_add_prod_desc"
-            await update.message.reply_text("📝 বিবরণ লিখুন (না থাকলে `না`):", parse_mode="Markdown")
-            return
-
-        if state == "admin_add_prod_desc":
-            desc = "" if text in ["না", "no", "-"] else text
-            conn = sqlite3.connect(DB_PATH)
-            conn.execute("INSERT INTO products (name, price, description, stock, is_active, created_at) VALUES (?, ?, ?, ?, 1, ?)",
-                         (context.user_data["prod_name"], context.user_data["prod_price"], desc, context.user_data["prod_stock"], datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
-            conn.commit()
-            conn.close()
-            context.user_data.clear()
-            await update.message.reply_text("✅ প্রোডাক্ট যোগ হয়েছে!", reply_markup=admin_keyboard())
-            return
-
-        if state == "admin_set_bonus":
-            set_refer_bonus(float(text))
-            context.user_data.clear()
-            await update.message.reply_text(f"✅ রেফার বোনাস {text}৳ হয়েছে।", reply_markup=admin_keyboard())
-            return
-
-        if state == "admin_add_method":
-            msg = f"✅ মেথড *{text}* যোগ হয়েছে।" if add_payment_method(text) else "⚠️ আগে থেকেই আছে।"
-            context.user_data.clear()
-            await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=admin_keyboard())
-            return
-
-        if state == "admin_set_user_balance":
-            p = text.split()
-            conn = sqlite3.connect(DB_PATH)
-            conn.execute("UPDATE users SET balance = ? WHERE user_id = ?", (float(p[1]), int(p[0])))
-            conn.commit()
-            conn.close()
-            context.user_data.clear()
-            await update.message.reply_text("✅ ব্যালেন্স আপডেট হয়েছে।", reply_markup=admin_keyboard())
-            return
-
-        if state == "admin_acc_decision":
-            p = text.split()
-            context.user_data.clear()
-            await process_account_decision_silent(update.message, context, p[1], "approved" if p[0].lower() == "approve" else "rejected")
-            return
-
-        if state == "admin_wd_decision":
-            p = text.split()
-            context.user_data.clear()
-            await process_withdraw_decision_silent(update.message, context, p[1], "approved" if p[0].lower() == "approve" else "rejected")
-            return
-
-    # ---------- ৪) ইউজার মূল বাটনসমূহ ----------
-    if text in ["📜 আমার হিস্টোরি", "📜 My History"]:
-        conn = sqlite3.connect(DB_PATH)
-        subs = conn.execute("SELECT id, platform, reward, status FROM account_submissions WHERE user_id = ? ORDER BY id DESC LIMIT 5", (user.id,)).fetchall()
-        wds = conn.execute("SELECT id, method, amount, status FROM withdrawals WHERE user_id = ? ORDER BY id DESC LIMIT 5", (user.id,)).fetchall()
-        conn.close()
-        msg = "📜 **আপনার শেষ ৫টি কাজ:**\n"
-        msg += "\n".join([f"• `#{s[0]}` {s[1]} ({s[2]:.2f}৳) — `{s[3]}`" for s in subs]) if subs else "কোনো কাজ নেই।"
-        msg += "\n\n💳 **শেষ ৫টি উইথড্র:**\n"
-        msg += "\n".join([f"• `#{w[0]}` {w[1]} ({w[2]:.2f}৳) — `{w[3]}`" for w in wds]) if wds else "কোনো উইথড্র নেই।"
-        await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=main_keyboard(user.id))
+        else:
+            val = norm_support(text)
+            if not val:
+                send_message(chat_id, f"{PEM['no']} Invalid link. Send a link like https://t.me/yourname or @yourname:", reply_markup=getCancelMenu())
+                return
+        items = join_channel_items() if kind == "ch" else support_items()
+        if part == "add":
+            if val.lower() in [x["v"].lower() for x in items]:
+                send_message(chat_id, f"{PEM['warn']} This one is already added.", reply_markup=getCancelMenu())
+                return
+            nm = (user_temp_data.pop(chat_id, None) or {}).get("link_name") or f"{'Channel' if kind == 'ch' else 'Support'} {len(items) + 1}"
+            items.append({"name": nm, "v": val})
+        else:
+            idx = int(part.split(":")[1])
+            if idx < len(items):
+                items[idx]["v"] = val
+        admin_settings[key] = items
+        save_db()
+        user_states[chat_id] = "main"
+        t, kb = link_menu(kind)
+        send_message(chat_id, f"{PEM['ok']} Saved.", reply_markup=getMainMenu(chat_id))
+        send_message(chat_id, t, reply_markup=kb)
         return
 
-    if text in ["🏆 লিডারবোর্ড", "🏆 Leaderboard"]:
-        conn = sqlite3.connect(DB_PATH)
-        top_refs = conn.execute("SELECT full_name, refer_count FROM users ORDER BY refer_count DESC LIMIT 5").fetchall()
-        top_bal = conn.execute("SELECT full_name, balance FROM users ORDER BY balance DESC LIMIT 5").fetchall()
-        conn.close()
-        msg = "🏆 **টপ ৫ রেফারার:**\n"
-        for i, r in enumerate(top_refs, 1):
-            msg += f"{i}. {r[0]} — *{r[1]} জন*\n"
-        msg += "\n💰 **টপ ৫ আর্নার:**\n"
-        for i, b in enumerate(top_bal, 1):
-            msg += f"{i}. {b[0]} — *{b[1]:.2f}৳*\n"
-        await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=main_keyboard(user.id))
+        admin_settings["supportUrl"] = url
+        save_db()
+        t, kb = link_menu("support")
+        send_message(chat_id, f"{PEM['ok']} Support link updated.", reply_markup=getMainMenu(chat_id))
+        send_message(chat_id, t, reply_markup=kb)
+        user_states[chat_id] = "main"
         return
 
-    if text in ["📋 কাজ", "📋 Tasks"]:
-        await update.message.reply_text("🖍 **যেকোনো একটি কাজ সিলেক্ট করুন** 🔻", parse_mode="Markdown", reply_markup=platform_keyboard(user.id))
-        return
-
-    for plat in get_distinct_platforms():
-        if text.endswith(f"{plat} কাজ") or text.endswith(f"{plat} Task"):
-            await update.message.reply_text(f"🟩 **নিচের {plat} কাজটি সিলেক্ট করুন** ⬇️", parse_mode="Markdown", reply_markup=subtask_keyboard(plat, user.id))
-            return
-
-    for _, plat, title, rate_bdt, rate_usd, mode, tut_link in get_sub_tasks():
-        if text in [f"{title} ({rate_bdt:.2f} ৳) | (${rate_usd:.3f})", f"{title} ({rate_bdt:.2f} ৳)"]:
-            context.user_data.update({"task_platform": plat, "task_title": title, "task_rate_bdt": rate_bdt, "tutorial_link": tut_link})
-            if mode in ["auto_2fa", "auto_2fa_cook"]:
-                gu, gp = generate_random_username(plat), generate_random_password()
-                context.user_data.update({"gen_username": gu, "gen_password": gp, "state": "awaiting_2fa_set_click"})
-                await update.message.reply_text(
-                    f"**{title} কাজ**\n━━━━━━━━━━━━━━━━━━━━\n👤 **Username:** `{gu}`\n🛡 **Password:** `{gp}`\n━━━━━━━━━━━━━━━━━━━━\n🟩 অ্যাকাউন্ট খুলে 2FA চালু করুন, এরপর নিচের **2FA Set** বাটনে ক্লিক করুন 🔻",
-                    parse_mode="Markdown",
-                    reply_markup=two_fa_set_keyboard(user.id),
-                )
+    elif state == "admin_awaiting_db":
+        if "document" in msg:
+            file_id = msg["document"]["file_id"]
+            if download_file(file_id, DB_FILE):
+                load_db()
+                send_message(chat_id, f"{PEM['ok']} Database uploaded and loaded successfully.", reply_markup=getMainMenu(chat_id))
             else:
-                context.user_data["state"] = "awaiting_normal_username"
-                await update.message.reply_text(f"*{title}* ({rate_bdt:.2f} ৳)\nঅ্যাকাউন্টের **Username / Email** লিখুন:", parse_mode="Markdown")
+                send_message(chat_id, f"{PEM['no']} Failed to download the database file.", reply_markup=getMainMenu(chat_id))
+        else:
+            send_message(chat_id, f"{PEM['no']} Please send a document (database.json).", reply_markup=getMainMenu(chat_id))
+        user_states[chat_id] = "main"
+        return
+
+    # Shared handler logic for storing guide files/text
+    elif state in ["admin_awaiting_nu_fb", "admin_awaiting_nu_ig", "admin_awaiting_ig_guide", "admin_awaiting_fb_guide"]:
+        if state == "admin_awaiting_nu_fb": guide_key = "newUserFb"
+        elif state == "admin_awaiting_nu_ig": guide_key = "newUserIg"
+        elif state == "admin_awaiting_ig_guide": guide_key = "igGuide"
+        else: guide_key = "fbGuide"
+
+        if "photo" in msg:
+            admin_settings[guide_key] = {"type": "photo", "fileId": msg["photo"][-1]["file_id"], "caption": msg.get("caption", "")}
+        elif "video" in msg:
+            admin_settings[guide_key] = {"type": "video", "fileId": msg["video"]["file_id"], "caption": msg.get("caption", "")}
+        elif "audio" in msg:
+            admin_settings[guide_key] = {"type": "audio", "fileId": msg["audio"]["file_id"], "caption": msg.get("caption", "")}
+        elif "voice" in msg:
+            admin_settings[guide_key] = {"type": "voice", "fileId": msg["voice"]["file_id"], "caption": msg.get("caption", "")}
+        elif "document" in msg:
+            admin_settings[guide_key] = {"type": "document", "fileId": msg["document"]["file_id"], "caption": msg.get("caption", "")}
+        else:
+            admin_settings[guide_key] = {"type": "text", "text": text}
+        save_db()
+        send_message(chat_id, f"{PEM['ok']} The Guide setup is saved successfully.", reply_markup=getMainMenu(chat_id))
+        user_states[chat_id] = "main"
+        return
+
+    elif state.startswith("admin_awaiting_pw:"):
+        which = state.split(":", 1)[1]
+        pwd = (text or "").strip()
+        if which not in ("ig", "fb", "both") or len(pwd) < 6 or len(pwd) > 40 or re.search(r"[^\x21-\x7E]", pwd):
+            send_message(chat_id, f"{PEM['no']} Invalid. Use 6-40 characters, English letters/numbers/symbols, no spaces. Send again:", reply_markup=getCancelMenu())
             return
+        pws = admin_settings.setdefault("passwords", {})
+        for k in (("ig", "fb") if which == "both" else (which,)):
+            pws[k] = pwd
+        save_db()
+        user_states[chat_id] = "main"
+        t, kb = pw_panel()
+        send_message(chat_id, f"{PEM['ok']} Password saved.", reply_markup=getMainMenu(chat_id))
+        send_message(chat_id, t, reply_markup=kb)
+        return
 
-    if text in ["🆕 প্রক্সি কিনুন", "🆕 Buy Proxy"]:
-        prods = [p for p in get_active_products() if p[4] > 0]
-        if not prods:
-            await update.message.reply_text("📦 বর্তমানে কোনো প্রক্সি/প্রোডাক্ট স্টকে নেই।", reply_markup=main_keyboard(user.id))
+    elif state == "admin_awaiting_ref_tasks":
+        try:
+            req = int(bn2en(text))
+            if req < 0: raise ValueError
+            admin_settings["referralTasksRequired"] = req
+            save_db()
+            send_message(chat_id, f"{PEM['ok']} Required tasks updated to {req}.", reply_markup=getMainMenu(chat_id))
+            user_states[chat_id] = "main"
+        except:
+            send_message(chat_id, f"{PEM['no']} Invalid number. Enter again:")
+        return
+
+    elif state == "admin_awaiting_ref_bonus":
+        raw = bn2en(text).strip()
+        m_ = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(%?)", raw)
+        if not m_ or (m_.group(2) and float(m_.group(1)) > 100):
+            send_message(chat_id, f"{PEM['no']} Invalid. Send like 10% or 10:", reply_markup=getCancelMenu())
             return
-        await update.message.reply_text("🛒 **প্রক্সি/প্রোডাক্ট সিলেক্ট করুন:**", parse_mode="Markdown", reply_markup=products_keyboard(user.id))
+        v = float(m_.group(1))
+        if m_.group(2):
+            admin_settings["refPct"] = v
+            msg_ = f"Percent commission set to {v:g}%."
+        else:
+            admin_settings["referralBonusAmount"] = v
+            msg_ = f"Fixed bonus set to ৳{v:g}."
+        save_db()
+        user_states[chat_id] = "main"
+        send_message(chat_id, f"{PEM['ok']} {msg_}", reply_markup=getMainMenu(chat_id))
         return
 
-    if text.startswith("🛒 #"):
-        pid = int(text.split()[1].replace("#", ""))
-        conn = sqlite3.connect(DB_PATH)
-        prow = conn.execute("SELECT name, price, stock FROM products WHERE id = ? AND is_active = 1", (pid,)).fetchone()
-        ubal = float((conn.execute("SELECT balance FROM users WHERE user_id = ?", (user.id,)).fetchone() or [0.0])[0])
-        if not prow or prow[2] <= 0 or ubal < prow[1]:
-            conn.close()
-            await update.message.reply_text("❌ স্টক আউট অথবা পর্যাপ্ত ব্যালেন্স নেই।", reply_markup=main_keyboard(user.id))
-            return
-        conn.execute("UPDATE users SET balance = balance - ? WHERE user_id = ?", (prow[1], user.id))
-        conn.execute("UPDATE products SET stock = stock - 1 WHERE id = ?", (pid,))
-        conn.execute("INSERT INTO product_orders (user_id, product_id, product_name, price, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)",
-                     (user.id, pid, prow[0], prow[1], datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
-        oid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
-        conn.commit()
-        conn.close()
-        await update.message.reply_text(f"✅ অর্ডার সফল! ID: `#{oid}`", parse_mode="Markdown", reply_markup=main_keyboard(user.id))
-        return
-
-    if text in ["💰 ব্যালেন্স", "💰 Balance"]:
-        conn = sqlite3.connect(DB_PATH)
-        bal, ref_cnt = conn.execute("SELECT balance, refer_count FROM users WHERE user_id = ?", (user.id,)).fetchone() or (0.0, 0)
-        pending_wd = float(conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM withdrawals WHERE user_id = ? AND status = 'pending'", (user.id,)).fetchone()[0] or 0.0)
-        inc, comp = conn.execute("SELECT COALESCE(SUM(reward), 0.0), COUNT(*) FROM account_submissions WHERE user_id = ? AND status = 'approved'", (user.id,)).fetchone()
-        rev = int(conn.execute("SELECT COUNT(*) FROM account_submissions WHERE user_id = ? AND status = 'pending'", (user.id,)).fetchone()[0])
-        conn.close()
-        await update.message.reply_text(
-            f"💰 **আপনার অ্যাকাউন্ট ব্যালেন্স:**\n━━━━━━━━━━━━━━━━━━━━\n"
-            f"💵 ব্যালেন্স: *{bal:.2f} BDT* (`${bal/USD_RATE:.3f}`)\n"
-            f"⏳ পেন্ডিং উইথড্র: *{pending_wd:.2f} BDT*\n"
-            f"💲 মোট ইনকাম: *{inc:.2f} BDT*\n"
-            f"✅ সম্পন্ন কাজ: *{comp} টি* | ⏳ রিভিউতে: *{rev} টি*\n👥 রেফারেল: *{ref_cnt} জন*",
-            parse_mode="Markdown",
-            reply_markup=main_keyboard(user.id),
-        )
-        return
-
-    if text in ["💼 উত্তোলন", "💼 Withdraw"]:
-        await update.message.reply_text("উত্তোলন মেথড সিলেক্ট করুন:", reply_markup=withdraw_method_keyboard(user.id))
-        return
-
-    if text in get_payment_methods():
-        context.user_data.update({"wd_method": text, "state": "awaiting_withdraw_number"})
-        await update.message.reply_text(f"আপনার *{text}* নম্বর লিখুন:", parse_mode="Markdown")
-        return
-
-    if text in ["🛟 সাপোর্ট", "🛟 Support"]:
-        await update.message.reply_text(f"🛟 সাপোর্ট: {get_setting('support_contact', '@AdminSupport')}", reply_markup=main_keyboard(user.id))
-        return
-
-    if text in ["👥 আমার রেফারেল", "👥 My Referrals"]:
-        bot_username = (await context.bot.get_me()).username
-        await update.message.reply_text(
-            f"👥 রেফারেল লিংক:\n`https://t.me/{bot_username}?start={user.id}`\nপ্রতি রেফারে *{get_refer_bonus():.2f}৳*",
-            parse_mode="Markdown",
-            reply_markup=main_keyboard(user.id),
-        )
-        return
-
-    if text in ["🆕 আমি নতুন", "🆕 I am New"]:
-        await update.message.reply_text("🆕 📋 কাজ থেকে টাস্ক সিলেক্ট করে অ্যাকাউন্ট খুলে 2FA ও কুকিজ সাবমিট করুন। এরপর 💼 উত্তোলন থেকে টাকা নিন।", reply_markup=main_keyboard(user.id))
-        return
-
-    if text in ["🌍 ভাষা পরিবর্তন", "🌍 Change Language"]:
-        nl = "en" if get_user_lang(user.id) == "bn" else "bn"
-        set_user_lang(user.id, nl)
-        await update.message.reply_text("🌍 Language updated!", reply_markup=main_keyboard(user.id))
-        return
-
-    # ---------- ৫) Admin Dashboard বাটনসমূহ ----------
-    if text == "🛠 Admin Dashboard" and is_admin(user.id):
-        await update.message.reply_text("🛠 **Admin Dashboard**", parse_mode="Markdown", reply_markup=admin_keyboard())
-        return
-
-    if is_admin(user.id):
-        if text == "📥 পেন্ডিং Excel (.xlsx)":
-            excel_buf, count = generate_pending_excel()
-            if not excel_buf:
-                await update.message.reply_text("⚠️ কোনো পেন্ডিং অ্যাকাউন্ট নেই।", reply_markup=admin_keyboard())
+    elif state == "owner_awaiting_add_admin":
+        if str(chat_id) == str(ADMIN_ID):
+            try:
+                new_admin = int(text)
+                if "admins" not in admin_settings:
+                    admin_settings["admins"] = []
+                if new_admin not in admin_settings["admins"]:
+                    admin_settings["admins"].append(new_admin)
+                    save_db()
+                    send_message(chat_id, f"{PEM['ok']} Added {new_admin} as an admin.", reply_markup=getMainMenu(chat_id))
+                else:
+                    send_message(chat_id, f"{PEM['warn']} {new_admin} is already an admin.", reply_markup=getMainMenu(chat_id))
+            except ValueError:
+                send_message(chat_id, f"{PEM['no']} Invalid User ID. Enter again:")
                 return
-            await update.message.reply_document(document=excel_buf, filename=f"pending_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx", caption=f"📥 মোট **{count} টি** পেন্ডিং অ্যাকাউন্ট।", parse_mode="Markdown", reply_markup=admin_keyboard())
+        user_states[chat_id] = "main"
+        return
+
+    elif state == "owner_awaiting_remove_admin":
+        if str(chat_id) == str(ADMIN_ID):
+            try:
+                rem_admin = int(text)
+                if "admins" in admin_settings and rem_admin in admin_settings["admins"]:
+                    admin_settings["admins"].remove(rem_admin)
+                    save_db()
+                    send_message(chat_id, f"{PEM['ok']} Removed {rem_admin} from admins.", reply_markup=getMainMenu(chat_id))
+                else:
+                    send_message(chat_id, f"{PEM['warn']} {rem_admin} is not an admin.", reply_markup=getMainMenu(chat_id))
+            except ValueError:
+                send_message(chat_id, f"{PEM['no']} Invalid User ID. Enter again:")
+                return
+        user_states[chat_id] = "main"
+        return
+
+        chk = api_call("getChatMember", {"chat_id": ch, "user_id": bot_id}) if bot_id else {}
+        if not (chk.get("ok") and chk.get("result", {}).get("status") in ("administrator", "creator")):
+            send_message(chat_id, f"{PEM['no']} I cannot verify {ch}. Add this bot as an ADMIN of the channel and send the username again:", reply_markup=getCancelMenu())
+            return
+        admin_settings["must_join_channel"] = ch
+        save_db()
+        t, kb = link_menu("channel")
+        send_message(chat_id, f"{PEM['ok']} Must join channel updated.", reply_markup=getMainMenu(chat_id))
+        send_message(chat_id, t, reply_markup=kb)
+        user_states[chat_id] = "main"
+        return
+
+    elif state.startswith("admin_awaiting_wd_emoji:"):
+        k = state.split(":")[1]
+        eid = None
+        for e in msg.get("entities", []) or []:
+            if e.get("type") == "custom_emoji":
+                eid = e.get("custom_emoji_id"); break
+        t_ = (text or "").strip()
+        if eid is None and t_.isdigit() and len(t_) >= 10:
+            eid = t_
+        if eid is None:
+            send_message(chat_id, f"{PEM['no']} Send ONE premium emoji or its numeric ID:", reply_markup=getCancelMenu())
+            return
+        admin_settings.setdefault("wd", {}).setdefault(k, {})["emoji"] = eid
+        save_db()
+        user_states[chat_id] = "main"
+        t, kb = wd_admin_detail(k)
+        send_message(chat_id, f"{PEM['ok']} Updated.", reply_markup=getMainMenu(chat_id))
+        send_message(chat_id, t, reply_markup=kb)
+        return
+
+    elif state.startswith("admin_awaiting_wd_"):
+        kind, k = state.split(":")[0][len("admin_awaiting_wd_"):], state.split(":")[1]
+        if kind == "min":
+            try:
+                v = float(bn2en(text))
+                if v <= 0:
+                    raise ValueError
+            except ValueError:
+                send_message(chat_id, f"{PEM['no']} সঠিক সংখ্যা লিখুন।", reply_markup=getCancelMenu())
+                return
+            admin_settings.setdefault("wd", {}).setdefault(k, {})["min"] = v
+        else:
+            val = bn2en(text)
+            if not wd_charge_valid(val):
+                send_message(chat_id, f"{PEM['no']} সঠিক ফরম্যাটে লিখুন (যেমন 10 অথবা 10%)।", reply_markup=getCancelMenu())
+                return
+            admin_settings.setdefault("wd", {}).setdefault(k, {})["charge"] = wd_charge_store(val)
+        save_db()
+        user_states[chat_id] = "main"
+        t, kb = wd_admin_detail(k)
+        send_message(chat_id, f"{PEM['ok']} Updated.", reply_markup=getMainMenu(chat_id))
+        send_message(chat_id, t, reply_markup=kb)
+        return
+
+    elif state == "admin_awaiting_usersearch":
+        uid = usr_find(text)
+        if uid is None:
+            send_message(chat_id, f"{PEM['no']} কোনো ইউজার পাওয়া যায়নি।", reply_markup=getCancelMenu())
+            return
+        user_states[chat_id] = "main"
+        t, kb = usr_info(uid)
+        send_message(chat_id, t, reply_markup=kb)
+        return
+
+    elif state.startswith("admin_ub_reason:"):
+        _, op, uid = state.split(":")
+        user_temp_data[chat_id] = {"reason": html.escape(text.strip())}
+        user_states[chat_id] = f"admin_ub_amt:{op}:{uid}"
+        send_message(chat_id, f"{PEM['money']} ইউজার আইডি {uid} — এখন টাকার পরিমাণ (এমাউন্ট) লিখুন:", reply_markup=getCancelMenu())
+        return
+
+    elif state.startswith("admin_ub_amt:"):
+        _, op, uid = state.split(":")
+        uid = int(uid)
+        try:
+            amt = float(bn2en(text))
+            if amt <= 0:
+                raise ValueError
+        except ValueError:
+            send_message(chat_id, f"{PEM['warn']} সঠিক টাকার পরিমাণ সংখ্যায় লিখুন।", reply_markup=getCancelMenu())
+            return
+        reason = (user_temp_data.pop(chat_id, None) or {}).get("reason", "")
+        user_states[chat_id] = "main"
+        if uid not in users:
+            send_message(chat_id, f"{PEM['no']} ইউজার খুঁজে পাওয়া যায়নি।", reply_markup=getMainMenu(chat_id))
+            return
+        if op == "add":
+            users[uid]["balance"] += amt
+            send_message(chat_id, f"{PEM['ok']} ইউজার আইডি {uid} এর ব্যালেন্সে সফলভাবে ৳{amt:g} যোগ করা হয়েছে!", reply_markup=getMainMenu(chat_id))
+            default = f"{PEM['bal']} <b>ব্যালেন্স রিসিভ!</b>\n\nঅ্যাডমিন কর্তৃক আপনার একাউন্টে ৳{amt:g} যোগ করা হয়েছে। আপনার বর্তমান ব্যালেন্স: ৳{users[uid]['balance']:g}"
+        else:
+            users[uid]["balance"] = max(0.0, users[uid]["balance"] - amt)
+            send_message(chat_id, f"{PEM['ok']} ইউজার আইডি {uid} এর ব্যালেন্স থেকে সফলভাবে ৳{amt:g} কেটে নেওয়া হয়েছে!", reply_markup=getMainMenu(chat_id))
+            default = f"{PEM['warn']} <b>ব্যালেন্স কর্তন!</b>\n\nঅ্যাডমিন কর্তৃক আপনার একাউন্ট থেকে ৳{amt:g} কেটে নেওয়া হয়েছে। আপনার বর্তমান ব্যালেন্স: ৳{users[uid]['balance']:g}"
+        save_db()
+        send_message(uid, reason or default)
+        return
+
+    elif state.startswith("admin_awaiting_cp:"):
+        act, p = state.split(":")[1], state.split(":")[2]
+        rows = None
+        if "document" in msg:
+            data = get_file_bytes(msg["document"]["file_id"])
+            if data is None:
+                send_message(chat_id, f"{PEM['no']} Could not download the file. Send it again.", reply_markup=getCancelMenu())
+                return
+            try:
+                rows = sheet_rows(data, msg["document"].get("file_name", ""))
+            except Exception:
+                send_message(chat_id, f"{PEM['no']} Could not read the file. Send .xlsx, .csv or .txt.", reply_markup=getCancelMenu())
+                return
+        elif text:
+            rows = [[ln.strip()] for ln in text.splitlines() if ln.strip()]
+        if not rows:
+            send_message(chat_id, f"{PEM['no']} No IDs found. Send the file (.xlsx / .csv / .txt) or type the IDs:", reply_markup=getCancelMenu())
+            return
+        run_review(chat_id, p, act, rows)
+        return
+
+    elif state.startswith("admin_awaiting_cz_name:"):
+        k = state.split(":", 1)[1]
+        name = text.strip()
+        if not name or len(name) > 32 or name.startswith("/"):
+            send_message(chat_id, f"{PEM['no']} Name must be 1-32 characters and not start with /. Try again:", reply_markup=getCancelMenu())
+            return
+        if cz_name_taken(k, name):
+            send_message(chat_id, f"{PEM['no']} Another button already uses this name. Try another:", reply_markup=getCancelMenu())
+            return
+        cz_save(k, text=name)
+        user_states[chat_id] = "main"
+        t, kb = cz_detail(k)
+        send_message(chat_id, f"{PEM['ok']} Updated.", reply_markup=getMainMenu(chat_id))
+        send_message(chat_id, t, reply_markup=kb)
+        return
+
+    elif state.startswith("admin_awaiting_cz_emoji:"):
+        k = state.split(":", 1)[1]
+        eid, plain = None, None
+        for e in msg.get("entities", []) or []:
+            if e.get("type") == "custom_emoji":
+                eid = e.get("custom_emoji_id"); break
+        t_ = text.strip()
+        if eid is None and t_.isdigit() and len(t_) >= 10:
+            eid = t_
+        if eid is None and t_.lower() in ("none", "remove"):
+            eid, plain = "", ""
+        if eid is None and t_ and len(t_) <= 8 and not re.search(r"[A-Za-z0-9\u0980-\u09FF]", t_):
+            plain = t_
+        if eid is None and plain is None:
+            send_message(chat_id, f"{PEM['no']} Send ONE premium emoji, a normal emoji, or a premium emoji ID (numbers). Send 'none' to remove:", reply_markup=getCancelMenu())
+            return
+        if eid:
+            cz_save(k, emoji=eid, plain="")
+        else:
+            cz_save(k, emoji="", plain=plain or "")
+        user_states[chat_id] = "main"
+        t, kb = cz_detail(k)
+        send_message(chat_id, f"{PEM['ok']} Updated.", reply_markup=getMainMenu(chat_id))
+        send_message(chat_id, t, reply_markup=kb)
+        return
+
+    elif state.startswith("wd_"):
+        if wd_state(chat_id, state, text):
             return
 
-        if text == "📦 বাল্ক Approve/Reject":
-            context.user_data["state"] = "admin_bulk_acc"
-            await update.message.reply_text("একসাথে অনেকগুলো আইডি অ্যাপ্রুভ/রিজেক্ট করতে লিখুন:\n`approve 1,2,3` অথবা `reject 4,5`", parse_mode="Markdown")
+    elif state == "awaiting_ig_2fa":
+        task = user_current_task.get(chat_id)
+        if not task or task.get("k") != "ig":
+            user_states[chat_id] = "main"
+            send_message(chat_id, f"{PEM['no']} আপনার এই টাস্কটির সেশন শেষ হয়ে গেছে। দয়া করে নতুন করে কাজ শুরু করুন।", reply_markup=getMainMenu(chat_id))
             return
-
-        if text == "📢 ব্রডকাস্ট":
-            context.user_data["state"] = "admin_broadcast"
-            await update.message.reply_text("📢 সব ইউজারকে যে নোটিশ পাঠাতে চান সেটি লিখুন:")
+        if not valid_2fa(text):
+            send_message(chat_id, f"{PEM['no']} 2FA Key সঠিক নয়! সঠিক 2FA Key দিন।", reply_markup=getCancelMenu())
             return
-
-        if text == "🚫 ইউজার ব্যান/আনব্যান":
-            context.user_data["state"] = "admin_ban_user"
-            await update.message.reply_text("লিখুন: `ban USER_ID` অথবা `unban USER_ID`", parse_mode="Markdown")
+        key = text.replace(" ", "").strip().upper()
+        live, nxt = totp_codes(key)
+        if not live:
+            send_message(chat_id, f"{PEM['no']} ২এফএ কী ভুল। পুনরায় দিন:", reply_markup=getCancelMenu())
             return
-
-        if text == "💾 ডেটাবেস ব্যাকআপ":
-            if os.path.exists(DB_PATH):
-                with open(DB_PATH, "rb") as f:
-                    await update.message.reply_document(document=f, filename=f"backup_{datetime.now().strftime('%Y%m%d_%H%M')}.db", caption="💾 ডেটাবেস ব্যাকআপ ফাইল।", reply_markup=admin_keyboard())
+        if any(x.get("key") == key and x.get("status") == "pending" for x in submissions):
+            send_message(chat_id, f"{PEM['no']} এই 2FA Key টি ইতিমধ্যে পেন্ডিং অবস্থায় আছে। নতুন একটি Key দিন:", reply_markup=getCancelMenu())
             return
+        task["key"] = key
+        send_message(chat_id,
+            f"{PEM['key']} <b>আপনার ২এফএ কী সফলভাবে যাচাই করা হয়েছে।</b>\n\n"
+            f"{PEM['ig']} <b>অ্যাকাউন্ট খোলা শেষ হলে নিচের কোডগুলো ইনস্টাগ্রামে ট্রাই করুন:</b>\n\n"
+            f"{PEM['key']} <b>কোড ১ (বর্তমান):</b> <code>{live}</code>\n"
+            f"{PEM['key']} <b>কোড ২ (পরবর্তী ৩০ সেকেন্ড):</b> <code>{nxt}</code>\n\n"
+            f"{done_em()} কাজটি জমা দিতে নিচে <b>{html.escape(btn_label('done'))}</b> বাটনে ক্লিক করুন।", reply_markup=getDoneMenu())
+        user_states[chat_id] = "awaiting_confirm"
+        return
 
-        if text in ["🛠 মেইনটেন্যান্স: চালু", "🟢 মেইনটেন্যান্স: বন্ধ"]:
-            ns = not is_maintenance()
-            set_setting("maintenance_mode", "1" if ns else "0")
-            await update.message.reply_text(f"✅ মেইনটেন্যান্স মোড এখন *{'চালু' if ns else 'বন্ধ'}*।", parse_mode="Markdown", reply_markup=admin_keyboard())
+    elif state == "awaiting_fb_uid":
+        task = user_current_task.get(chat_id)
+        if not task or task.get("k") != "fb":
+            user_states[chat_id] = "main"
+            send_message(chat_id, f"{PEM['no']} আপনার এই টাস্কটির সেশন শেষ হয়ে গেছে। দয়া করে নতুন করে কাজ শুরু করুন।", reply_markup=getMainMenu(chat_id))
             return
-
-        if text == "💵 মিনিমাম উইথড্র সেট":
-            context.user_data["state"] = "admin_set_min_wd"
-            await update.message.reply_text(f"বর্তমান মিনিমাম উইথড্র: *{get_min_withdraw():.0f}৳*\nনতুন পরিমাণ লিখুন:", parse_mode="Markdown")
+        uid = bn2en(text)
+        if not uid.isdigit() or not (9 <= len(uid) <= 16):
+            send_message(chat_id, f"{PEM['no']} ফেসবুক UID সঠিক নয়! সঠিক UID দিন।", reply_markup=getCancelMenu())
             return
-
-        if text == "✏️ প্রাইজ এডিট":
-            tasks = get_sub_tasks()
-            msg = "✏️ **প্রাইজ তালিকা:**\n" + "\n".join([f"• ID `#{t[0]}` | {t[2]} — {t[3]:.2f}৳ (${t[4]:.3f})" for t in tasks])
-            msg += "\n\nলিখুন: `ID নতুন_BDT নতুন_USD`"
-            context.user_data["state"] = "admin_edit_task_price"
-            await update.message.reply_text(msg, parse_mode="Markdown")
+        if any(x.get("uid") == uid for x in submissions):
+            send_message(chat_id, f"{PEM['no']} এই UID দিয়ে ইতিমধ্যে একটি টাস্ক জমা দেওয়া হয়েছে!", reply_markup=getCancelMenu())
             return
+        task["uid"] = uid
+        send_message(chat_id, f"{PEM['cookie']} আপনার ফেসবুক অ্যাকাউন্টের <b>Cookies</b> টি এখানে পেস্ট করে পাঠান:", reply_markup=getCancelMenu())
+        user_states[chat_id] = "awaiting_fb_cookies"
+        return
 
-        if text == "🛟 সাপোর্ট এডিট":
-            context.user_data["state"] = "admin_edit_support"
-            await update.message.reply_text(f"বর্তমান সাপোর্ট: `{get_setting('support_contact', '@AdminSupport')}`\nনতুন `@Username` লিখুন:", parse_mode="Markdown")
+    elif state == "awaiting_fb_cookies":
+        task = user_current_task.get(chat_id)
+        if not task or "uid" not in task:
+            user_states[chat_id] = "main"
+            send_message(chat_id, f"{PEM['no']} আপনার এই টাস্কটির সেশন শেষ হয়ে গেছে। দয়া করে নতুন করে কাজ শুরু করুন।", reply_markup=getMainMenu(chat_id))
             return
-
-        if text == "➕ সাব-টাস্ক যোগ করুন":
-            context.user_data["state"] = "admin_add_subtask_platform"
-            await update.message.reply_text("📂 প্ল্যাটফর্মের নাম লিখুন (`Twitter`, `Gmail`):", parse_mode="Markdown")
+        cookies = validate_fb_cookies(text, task["uid"])
+        if cookies is False:
+            send_message(chat_id, f"{PEM['no']} ফেসবুক কুকিজ সঠিক নয়! সঠিক কুকিজ দিন।", reply_markup=getCancelMenu())
             return
+        task["cookies"] = cookies
+        send_message(chat_id, f"{PEM['fb']} ফেসবুক কুকিজ ডাটা record করা হয়েছে।\n\n{done_em()} কাজটি ফাইনাল সাবমিট করতে নিচের <b>{html.escape(btn_label('done'))}</b> বাটনে চাপুন।", reply_markup=getDoneMenu())
+        user_states[chat_id] = "awaiting_confirm"
+        return
 
-        if text == "📋 সাব-টাস্ক তালিকা":
-            tasks = get_sub_tasks()
-            await update.message.reply_text("\n".join([f"`#{t[0]}` [{t[1]}] {t[2]} — {t[3]:.2f}৳ (`/del_task {t[0]}`)" for t in tasks]) or "নেই", parse_mode="Markdown", reply_markup=admin_keyboard())
+    elif state == "awaiting_confirm":
+        if is_btn(text, "done"):
+            submit_task(chat_id, username)
+        else:
+            em = PEM["fb"] if user_current_task.get(chat_id, {}).get("k") == "fb" else PEM["ig"]
+            send_message(chat_id, f"{em} Please click the <b>{html.escape(btn_label('done'))}</b> button below to finish.", reply_markup=getDoneMenu())
+        return
+
+    # Regular Menu Matches
+    for _k in TOGGLE_KEYS:
+        if _k == "work_inline":
+            continue
+        if not btn_on(_k) and (is_btn(text, _k) or (_k in LEGACY_TASK and is_task(text, _k))):
+            send_message(chat_id, f"{PEM['warn']} Please select an option from the menu.", reply_markup=getMainMenu(chat_id))
             return
+    if is_btn(text, "work") or text in ("Instagram Work", "Facebook Work"):
+        send_message(chat_id, f"{PEM['view']} <b>Select a task:</b>", reply_markup=getWorkMenu())
+    elif is_btn(text, "balance"):
+        user = users[chat_id]
+        pending = len([s for s in submissions if s["userId"] == chat_id and s["status"] == "pending"])
+        approved = len([s for s in submissions if s["userId"] == chat_id and s["status"] == "approved"])
+        cnt = lambda st: len([x for x in submissions if x["userId"] == chat_id and x["status"] == st])
+        refs = len([x for x in users.values() if x.get("referredBy") == chat_id])
+        wd_total = sum(w["amount"] for w in withdrawals if w["userId"] == chat_id and w["status"] == "approved")
+        L = "━━━━━━━━━━━━━━━━━━━━"
+        E = lambda i, ch: f'<tg-emoji emoji-id="{i}">{ch}</tg-emoji>'
+        txt = (f"{PEM['bal']} <b>Your Balance</b>\n{L}\n"
+               f"{E('6307589808424228455', '👤')} User ID: <code>{chat_id}</code>\n"
+               f"{E('6307777408300753473', '👤')} Name: {html.escape(str(user.get('first_name') or 'N/A'))}\n"
+               f"{PEM['bal']} Balance: <b>{user['balance']:.2f}</b> BDT\n"
+               f"{PEM['earn']} Total Earned: {user['totalEarned']:.2f} BDT\n"
+               f"{PEM['wd']} Total Withdraw: {wd_total:.2f} BDT\n"
+               f"{PEM['ok']} Approved Tasks: {cnt('approved')}\n"
+               f"{PEM['no']} Rejected Tasks: {cnt('rejected')}\n"
+               f"{PEM['wait']} In Review: {cnt('pending')}\n"
+               f"{PEM['jd']} Join Date: {join_date(user)}\n{L}")
+        wb = B("work_inline")
+        wb["callback_data"] = "bal_work"
+        send_message(chat_id, txt, reply_markup={"inline_keyboard": [[wb]]} if btn_on("work_inline") else None)
+    elif is_btn(text, "withdraw"):
+        wd_show_menu(chat_id)
+    elif wd_method_from_text(text):
+        wd_select(chat_id, wd_method_from_text(text))
+    elif is_btn(text, "referrals"):
+        total_ref = len([u for u in users.values() if u.get("referredBy") == chat_id])
+        link = f"https://t.me/{bot_username}?start={chat_id}"
+        bon, rules = [], []
+        if admin_settings.get("refFixOn", True):
+            bon.append(f"{admin_settings.get('referralBonusAmount', 10.0):g}৳")
+            rules.append(f"আপনার রেফার করা ইউজার {'বট স্টার্ট করলেই' if admin_settings.get('referralTasksRequired', 5) == 0 else str(admin_settings.get('referralTasksRequired', 5)) + 'টি কাজ সম্পন্ন করলে'} আপনি {admin_settings.get('referralBonusAmount', 10.0):g}৳ বোনাস পাবেন।")
+        if admin_settings.get("refPctOn"):
+            bon.append(f"{admin_settings.get('refPct', 10):g}%")
+            rules.append(f"রেফার করা ইউজারের প্রতিটি অ্যাপ্রুভ হওয়া কাজ থেকে আপনি {admin_settings.get('refPct', 10):g}% কমিশন পাবেন।")
+        if not rules:
+            bon, rules = ["0৳"], ["বর্তমানে রেফার বোনাস বন্ধ আছে।"]
+        line = "──────────────────"
+        earn = []
+        if admin_settings.get("refFixOn", True):
+            earn.append(f"প্রতি রেফারে {admin_settings.get('referralBonusAmount', 10.0):g}৳")
+        if admin_settings.get("refPctOn"):
+            earn.append(f"রেফার করা ইউজারের প্রতিটি অ্যাপ্রুভ কাজে {admin_settings.get('refPct', 10):g}%")
+        msg = (f"{PEM['ref']} <b>Refer</b>\n{line}\n"
+               f"{PEM['ref']} Total Refer: <b>{total_ref}</b>\n"
+               f"{PEM['ref']} Refer Bonus: <b>{' + '.join(bon)}</b>\n"
+               f"{PEM['ref']} Refer Income: <b>{users[chat_id].get('refEarned', 0):g}৳</b>\n\n"
+               f"{PEM['rocket2']} আপনার রেফার লিংক:\n{link}\n{line}\n"
+               f"{PEM['party']} আপনার রেফার লিংক শেয়ার করুন এবং ইনকাম বাড়ান " + (" এবং ".join(earn) if earn else "(বর্তমানে রেফার বোনাস বন্ধ আছে)") + "।")
+        share = "https://t.me/share/url?url=" + urllib.parse.quote(link, safe="") + "&text=" + urllib.parse.quote("এই বটে কাজ করে ইনকাম করুন!", safe="")
+        rkb = {"inline_keyboard": [[
+            {"text": "Share", "url": share, "icon_custom_emoji_id": "5420396762189831222", "style": "success"},
+            {"text": "Copy", "copy_text": {"text": link}, "icon_custom_emoji_id": "6111410240807245099", "style": "primary"}]]}
+        send_message(chat_id, msg, reply_markup=rkb)
+    elif is_btn(text, "support"):
+        rows = []
+        for x in support_items():
+            sb = B("support")
+            sb["text"] = x["name"]
+            sb["style"] = "success"
+            sb["url"] = x["v"]
+            rows.append([sb])
+        if not rows:
+            sb = B("support")
+            sb["style"] = "success"
+            sb["callback_data"] = "sup_unset"
+            rows.append([sb])
+        send_message(chat_id, f"{PEM['msg']} Contact our support team:", reply_markup={"inline_keyboard": rows})
+    elif is_btn(text, "admin_panel"):
+        if is_admin(chat_id):
+            ADMIN_MODE[chat_id] = "home"
+            send_message(chat_id, f"{PEM['admin']} <b>Admin Panel</b>", reply_markup=getAdminReplyMenu(chat_id))
+    elif is_btn(text, "newuser"):
+        rows = []
+        if admin_settings.get("newUserFb"):
+            rows.append([ib("Facebook Cookies Video", "nu:fb", em_premium("fb"), "primary")])
+        if admin_settings.get("newUserIg"):
+            rows.append([ib("Instagram 2FA Video", "nu:ig", em_premium("ig"), "primary")])
+        if rows:
+            send_message(chat_id, f"{PEM['view']} <b>Select a tutorial video:</b>", reply_markup={"inline_keyboard": rows})
+        else:
+            send_message(chat_id, f"{PEM['warn']} Tutorial videos are not set yet.", reply_markup=getMainMenu(chat_id))
+    elif is_task(text, "ig_task"):
+        start_task(chat_id, "ig")
+    elif is_btn(text, "set2fa"):
+        if user_current_task.get(chat_id, {}).get("k") != "ig":
+            send_message(chat_id, f"{PEM['warn']} Please select a task first.", reply_markup=getWorkMenu())
+        else:
+            send_message(chat_id, f"{PEM['key']} এখন আপনার তৈরি করা অ্যাকাউন্টের সঠিক <b>2FA Key</b> টি এখানে লিখে দিন:", reply_markup=getCancelMenu())
+            user_states[chat_id] = "awaiting_ig_2fa"
+    elif is_task(text, "fb_task"):
+        start_task(chat_id, "fb")
+    elif is_btn(text, "send_uid"):
+        if user_current_task.get(chat_id, {}).get("k") != "fb":
+            send_message(chat_id, f"{PEM['warn']} Please select a task first.", reply_markup=getWorkMenu())
+        else:
+            send_message(chat_id, f"{PEM['user']} আপনার ফেসবুক অ্যাকাউন্টের <b>UID (ইউজার আইডি)</b> টি লিখে পাঠান:", reply_markup=getCancelMenu())
+            user_states[chat_id] = "awaiting_fb_uid"
+    elif is_btn(text, "back"):
+        send_message(chat_id, "Main menu", reply_markup=getMainMenu(chat_id))
+    else:
+        if state == "main" and not text.startswith("/"):
+            task = user_current_task.get(chat_id)
+            if task:
+                is_fb = task.get("k") == "fb"
+                t = bn2en(text)
+                if is_fb and t.isdigit() and 9 <= len(t) <= 16:
+                    user_states[chat_id] = "awaiting_fb_uid"       # user typed the UID without pressing the button
+                    return handle_message(msg)
+                if (not is_fb) and valid_2fa(t):
+                    user_states[chat_id] = "awaiting_ig_2fa"       # user typed the 2FA key without pressing the button
+                    return handle_message(msg)
+                if is_fb:
+                    send_message(chat_id, f"{PEM['fb']} Press <b>{html.escape(btn_label('send_uid'))}</b> or send your UID.", reply_markup=getFbActionMenu())
+                else:
+                    send_message(chat_id, f"{PEM['ig']} Press <b>{html.escape(btn_label('set2fa'))}</b> or send your 2FA key.", reply_markup=getIgActionMenu())
+            else:
+                send_message(chat_id, "Please select an option from the menu.", reply_markup=getMainMenu(chat_id))
 
-        if text == "➕ প্রোডাক্ট যোগ করুন":
-            context.user_data["state"] = "admin_add_prod_name"
-            await update.message.reply_text("🆕 প্রোডাক্টের নাম লিখুন:")
+def _handle_callback(call):
+    chat_id = call.get("message", {}).get("chat", {}).get("id")
+    msg_id = call.get("message", {}).get("message_id")
+    data = call.get("data", "")
+    
+    if not chat_id:
+        return
+
+    if is_banned(chat_id):
+        answer_callback(call["id"], "You are banned from this bot.", show_alert=True)
+        return
+
+    if data == "bal_work":
+        send_message(chat_id, f"{PEM['view']} <b>Select a task:</b>", reply_markup=getWorkMenu())
+        answer_callback(call["id"])
+        return
+
+    if data == "check_sub":
+        if check_force_sub(chat_id):
+            delete_message(chat_id, msg_id)
+            send_message(chat_id, f"{PEM['ok']} Thank you for joining!", reply_markup=getMainMenu(chat_id))
+            ref_try_pay(chat_id)
+            answer_callback(call["id"], "Verified!")
+        else:
+            answer_callback(call["id"], "You haven't joined yet!", show_alert=True)
+        return
+
+    if data == "sup_unset":
+        answer_callback(call["id"], "Support link is not set yet.", show_alert=True)
+        return
+
+    if data in ("nu:fb", "nu:ig"):
+        guide = admin_settings.get("newUserFb" if data == "nu:fb" else "newUserIg")
+        if guide:
+            send_guide(chat_id, guide)
+            answer_callback(call["id"])
+        else:
+            answer_callback(call["id"], "Video is not set yet.", show_alert=True)
+        return
+
+    if not is_admin(chat_id):
+        answer_callback(call["id"], "Not authorized.", show_alert=True)
+        return
+
+    if data == "admin_usersearch":
+        send_message(chat_id, "Send the user's Telegram ID or @username:", reply_markup=getCancelMenu())
+        user_states[chat_id] = "admin_awaiting_usersearch"
+        answer_callback(call["id"])
+    elif re.fullmatch(r"ub_(add|sub|ban):\d+", data):
+        op, uid = data[3:6], int(data.split(":")[1])
+        if uid not in users:
+            answer_callback(call["id"], "User not found", show_alert=True)
+        elif op == "ban":
+            if is_admin(uid):
+                answer_callback(call["id"], "Cannot ban an admin", show_alert=True)
+                return
+            users[uid]["banned"] = not users[uid].get("banned")
+            save_db()
+            now = users[uid]["banned"]
+            send_message(uid, f"{PEM['ban']} You have been banned from using this bot." if now else f"{PEM['ok']} You have been unbanned. You can use the bot again.")
+            t, kb = usr_info(uid)
+            edit_message(chat_id, msg_id, t, reply_markup=kb)
+            answer_callback(call["id"], "User banned" if now else "User unbanned")
+        else:
+            eg = "আপনার একাউন্টে 20 টাকা বোনাস দেওয়া হয়েছে।" if op == "add" else "আপনার একাউন্ট থেকে 10 টাকা কাটা হয়েছে।"
+            send_message(chat_id, f"{PEM['msg']} আগে কারণ লিখুন। এই লেখাটিই ইউজার দেখবে।\nযেমন: {eg}", reply_markup=getCancelMenu())
+            user_states[chat_id] = f"admin_ub_reason:{op}:{uid}"
+            answer_callback(call["id"])
+    elif data == "admin_users":
+        now = time.time()
+        tz = timezone(timedelta(hours=6))
+        today = datetime.now(tz).date()
+        is_today = lambda ts: bool(ts) and datetime.fromtimestamp(ts, tz).date() == today
+        P = lambda x: x.get("platform")
+        FBp, IGp = "FB Cookies", "Instagram 2FA"
+        subs_today = [x for x in submissions if is_today(x.get("submittedAt"))]
+        cnt = lambda st, p=None: len([x for x in submissions if x["status"] == st and (p is None or P(x) == p)])
+        wdsum = lambda st: sum(w["amount"] for w in withdrawals if w["status"] == st)
+        banned_n = len([u for u in users if is_banned(u)])
+        t = (f"{PEM['ctl']} <b>Bot Status</b>\n━━━━━━━━━━━━━━━━\n"
+             f"{PEM['group']} Total Users: <b>{len(users)}</b>\n"
+             f"{PEM['add']} Joined Today: <b>{len([u for u in users.values() if is_today(u.get('joinedAt'))])}</b>\n"
+             f"{PEM['ban']} Total Banned: <b>{banned_n}</b>\n"
+             f"{PEM['ok']} Total Unbanned: <b>{len(users) - banned_n}</b>\n"
+             f"{PEM['gift']} Referred Users: <b>{len([u for u in users.values() if u.get('referredBy')])}</b>\n\n"
+             f"{PEM['work'] if 'work' in _PEM_BASE else PEM['target']} Total Work Submitted: <b>{len(submissions)}</b>\n"
+             f"{PEM['target']} Today Work Submitted: <b>{len(subs_today)}</b>\n"
+             f"{PEM['fb']} Today Facebook: <b>{len([x for x in subs_today if P(x) == FBp])}</b>\n"
+             f"{PEM['ig']} Today Instagram: <b>{len([x for x in subs_today if P(x) == IGp])}</b>\n"
+             f"{PEM['fb']} Total Facebook: <b>{len([x for x in submissions if P(x) == FBp])}</b>\n"
+             f"{PEM['ig']} Total Instagram: <b>{len([x for x in submissions if P(x) == IGp])}</b>\n"
+             f"{PEM['ok']} Approved: <b>{cnt('approved')}</b>\n"
+             f"{PEM['no']} Rejected: <b>{cnt('rejected')}</b>\n"
+             f"{PEM['wait']} Pending: <b>{cnt('pending')}</b>  (FB {cnt('pending', FBp)} / IG {cnt('pending', IGp)})\n\n"
+             f"{PEM['bal']} Total User Balance: <b>{sum(u.get('balance', 0) for u in users.values()):.2f}</b> BDT\n"
+             f"{PEM['earn']} Total Earned: <b>{sum(u.get('totalEarned', 0) for u in users.values()):.2f}</b> BDT\n"
+             f"{PEM['gift']} Referral Bonus Paid: <b>{sum(u.get('refEarned', 0) for u in users.values()):.2f}</b> BDT\n"
+             f"{PEM['wd']} Total Withdrawn: <b>{wdsum('approved'):.2f}</b> BDT\n"
+             f"{PEM['wait']} Pending Withdraw: <b>{len([w for w in withdrawals if w['status'] == 'pending'])}</b> ({wdsum('pending'):.2f} BDT)\n"
+             f"{PEM['no']} Rejected Withdraw: <b>{len([w for w in withdrawals if w['status'] == 'rejected'])}</b>")
+        send_message(chat_id, t)
+        answer_callback(call["id"])
+    elif data == "admin_broadcast":
+        send_message(chat_id, f"{PEM['msg']} Enter the message you want to broadcast:")
+        user_states[chat_id] = "admin_awaiting_broadcast"
+        answer_callback(call["id"])
+    elif data == "admin_cp":
+        edit_message(chat_id, msg_id, f"{PEM['ctl']} <b>Control Panel</b>\nSelect a task:", reply_markup=cp_home_kb())
+        answer_callback(call["id"])
+    elif data.startswith("cp:"):
+        p = data.split(":")[1]
+        edit_message(chat_id, msg_id, f"{PEM['ctl']} <b>{CP[p][0]} Control Panel</b>\nPending: <b>{len(pending_subs(p))}</b>", reply_markup=cp_kb(p))
+        answer_callback(call["id"])
+    elif data.startswith("cp_dl:"):
+        p = data.split(":")[1]
+        subs = [x for x in pending_subs(p) if not x.get("sheetSent")]
+        if not subs:
+            answer_callback(call["id"], "No new pending submissions.", show_alert=True)
             return
-
-        if text == "📦 প্রোডাক্ট তালিকা / মুছুন":
-            prods = get_active_products()
-            await update.message.reply_text("\n".join([f"`#{p[0]}` {p[1]} | {p[2]:.2f}৳ | স্টক: {p[4]} (`/del_prod {p[0]}`)" for p in prods]) or "নেই", parse_mode="Markdown", reply_markup=admin_keyboard())
+        fdata, fname = build_pending_sheet(p, subs)
+        send_document_bytes(chat_id, fdata, fname, f"{CP[p][0]} pending sheet — {len(subs)}")
+        for x in subs:
+            x["sheetSent"] = True
+        save_db()
+        answer_callback(call["id"], "Downloaded!")
+    elif data.startswith(("cp_ap:", "cp_rj:")):
+        p = data.split(":")[1]
+        act = "accept" if data.startswith("cp_ap") else "reject"
+        user_states[chat_id] = f"admin_awaiting_cp:{act}:{p}"
+        send_message(chat_id, f"{PEM['view']} Send the <b>{'APPROVE' if act == 'accept' else 'REJECT'}</b> file for {CP[p][0]} (.xlsx / .csv / .txt), or type the IDs one per line:", reply_markup=getCancelMenu())
+        answer_callback(call["id"])
+    elif data == "admin_set_rates":
+        kb = [
+            [{"text": f"Instagram 2FA (Current: ৳{rates['ig_2fa']:.2f})", "callback_data": "rate_ig", "icon_custom_emoji_id": "5420155432272438703", "style": "primary"}],
+            [{"text": f"Facebook Cookies (Current: ৳{rates['fb_cookies']:.2f})", "callback_data": "rate_fb", "icon_custom_emoji_id": "5420155432272438703", "style": "primary"}]
+        ]
+        send_message(chat_id, "Select task to change rate:", reply_markup={"inline_keyboard": kb})
+        answer_callback(call["id"])
+    elif data == "rate_ig":
+        send_message(chat_id, "Enter new rate for Instagram 2FA:")
+        user_states[chat_id] = "admin_awaiting_rate_ig"
+        answer_callback(call["id"])
+    elif data == "rate_fb":
+        send_message(chat_id, "Enter new rate for Facebook Cookies:")
+        user_states[chat_id] = "admin_awaiting_rate_fb"
+        answer_callback(call["id"])
+    elif data in ("admin_support", "admin_channel"):
+        t, kb = link_menu("sp" if data == "admin_support" else "ch")
+        edit_message(chat_id, msg_id, t, reply_markup=kb)
+        answer_callback(call["id"])
+    elif data in ("ch_add", "sp_add"):
+        kind = data[:2]
+        send_message(chat_id, f"{PEM['pin']} Send the <b>button name</b> (e.g. Official Channel):" if kind == "ch"
+                     else f"{PEM['pin']} Send the <b>button name</b> (e.g. Official Support):", reply_markup=getCancelMenu())
+        user_states[chat_id] = f"admin_awaiting_{kind}_name"
+        answer_callback(call["id"])
+    elif re.fullmatch(r"(ch|sp)_[iedn]:\d+", data):
+        kind, op, idx = data[:2], data[3], int(data.split(":")[1])
+        key = KIND[kind][3]
+        if op == "i":
+            t, kb = link_detail(kind, idx)
+            edit_message(chat_id, msg_id, t, reply_markup=kb)
+        elif op == "e":
+            send_message(chat_id, "Send the new link:", reply_markup=getCancelMenu())
+            user_states[chat_id] = f"admin_awaiting_{kind}_edit:{idx}"
+        elif op == "n":
+            send_message(chat_id, "Send the new button name:", reply_markup=getCancelMenu())
+            user_states[chat_id] = f"admin_awaiting_{kind}_ren:{idx}"
+        else:
+            items = join_channel_items() if kind == "ch" else support_items()
+            if idx < len(items):
+                items.pop(idx)
+                admin_settings[key] = items
+                save_db()
+            t, kb = link_menu(kind)
+            edit_message(chat_id, msg_id, t, reply_markup=kb)
+        answer_callback(call["id"], "Deleted." if op == "d" else "")
+    elif data == "admin_customize":
+        edit_message(chat_id, msg_id, f"{PEM['gear']} <b>Customize buttons</b>\nSelect a button:", reply_markup=cz_list_kb())
+        answer_callback(call["id"])
+    elif data.startswith("czt:") and data[4:] in BTN_DEF:
+        k = data[4:]
+        if k not in TOGGLE_KEYS:
+            answer_callback(call["id"], "This button is required and cannot be turned off.", show_alert=True)
             return
-
-        if text == "🛍 পেন্ডিং অর্ডার":
-            conn = sqlite3.connect(DB_PATH)
-            rows = conn.execute("SELECT id, user_id, product_name, price FROM product_orders WHERE status = 'pending' LIMIT 10").fetchall()
-            conn.close()
-            await update.message.reply_text("\n".join([f"`#{r[0]}` User `{r[1]}` {r[2]} ({r[3]:.2f}৳) `/deliver {r[0]} তথ্য`" for r in rows]) or "পেন্ডিং অর্ডার নেই।", parse_mode="Markdown", reply_markup=admin_keyboard())
+        if btn_on(k) and k in MAIN_KEYS and len([x for x in MAIN_KEYS if btn_on(x)]) <= 1:
+            answer_callback(call["id"], "At least one main menu button must stay ON.", show_alert=True)
             return
-
-        if text == "⚙️ রেফার বোনাস সেট":
-            context.user_data["state"] = "admin_set_bonus"
-            await update.message.reply_text(f"বর্তমান বোনাস: {get_refer_bonus():.2f}৳\nনতুন বোনাস লিখুন:")
+        cz_save(k, on=not btn_on(k))
+        t, kb = cz_detail(k)
+        edit_message(chat_id, msg_id, t, reply_markup=kb)
+        answer_callback(call["id"], "Done.")
+    elif data[:4] in ("czs:", "czn:", "cze:", "czc:", "czr:", "czk:") and (data[4:].split(":")[0] in BTN_DEF or data[4:].split(":")[0] in EM_DEF):
+        op, rest = data[:3], data[4:]
+        k = rest.split(":")[0]
+        if op == "czs":
+            t, kb = cz_detail(k)
+            edit_message(chat_id, msg_id, t, reply_markup=kb)
+        elif op == "czn":
+            user_states[chat_id] = f"admin_awaiting_cz_name:{k}"
+            send_message(chat_id, f"Send the new name for <b>{html.escape(btn_label(k))}</b>:", reply_markup=getCancelMenu())
+        elif op == "cze":
+            user_states[chat_id] = f"admin_awaiting_cz_emoji:{k}"
+            send_message(chat_id, "Send ONE premium emoji, a normal emoji, or a premium emoji ID (numbers). Send 'none' to remove:", reply_markup=getCancelMenu())
+        elif op == "czc":
+            rows = [[ib(STYLE_NAMES[st], f"czk:{k}:{st}", None, st if st != "default" else "primary")] for st in ("primary", "success", "danger", "default")]
+            rows.append([ib("Back", f"czs:{k}", "6109360506319935223", "danger")])
+            edit_message(chat_id, msg_id, "Select a color:", reply_markup={"inline_keyboard": rows})
+        elif op == "czr":
+            (admin_settings.setdefault("buttons", {})).pop(k, None)
+            save_db()
+            t, kb = cz_detail(k)
+            edit_message(chat_id, msg_id, t, reply_markup=kb)
+        elif op == "czk":
+            st = rest.split(":")[1]
+            if st in STYLE_NAMES:
+                cz_save(k, style=st)
+            t, kb = cz_detail(k)
+            edit_message(chat_id, msg_id, t, reply_markup=kb)
+        answer_callback(call["id"])
+    elif data in ("admin_ref_settings", "rf_tf", "rf_tp"):
+        if data == "rf_tf":
+            admin_settings["refFixOn"] = not admin_settings.get("refFixOn", True)
+            save_db()
+        elif data == "rf_tp":
+            admin_settings["refPctOn"] = not admin_settings.get("refPctOn", False)
+            save_db()
+        fx, pc = admin_settings.get("refFixOn", True), admin_settings.get("refPctOn", False)
+        kb = [
+            [ib(f"Fixed ৳{admin_settings.get('referralBonusAmount', 10.0):g}: {'ON' if fx else 'OFF'}", "rf_tf", "6336942465328616971" if fx else "6120639807698767375", "success" if fx else "danger")],
+            [ib(f"Percent {admin_settings.get('refPct', 10):g}%: {'ON' if pc else 'OFF'}", "rf_tp", "6336942465328616971" if pc else "6120639807698767375", "success" if pc else "danger")],
+            [ib("Set Commission", "ref_set_bonus", "6111799373434197692")],
+            [ib(f"Tasks Required ({admin_settings.get('referralTasksRequired', 5)})", "ref_set_tasks", "6109432142079466939")],
+            [ib("Back", "admin_back", "6109360506319935223", "danger")]]
+        t = (f"{PEM['gear']} <b>Referral Settings</b>\n\n"
+             f"Fixed: <b>৳{admin_settings.get('referralBonusAmount', 10.0):g}</b> once, {'as soon as the referral starts the bot' if admin_settings.get('referralTasksRequired', 5) == 0 else 'after the referral completes ' + str(admin_settings.get('referralTasksRequired', 5)) + ' tasks'} — <b>{'ON' if fx else 'OFF'}</b>\n"
+             f"Percent: <b>{admin_settings.get('refPct', 10):g}%</b> of every approved task reward — <b>{'ON' if pc else 'OFF'}</b>\n\n"
+             "Both can be ON, OFF, or only one ON.")
+        if data == "admin_ref_settings":
+            send_message(chat_id, t, reply_markup={"inline_keyboard": kb})
+        else:
+            edit_message(chat_id, msg_id, t, reply_markup={"inline_keyboard": kb})
+        answer_callback(call["id"])
+    elif data == "ref_set_tasks":
+        send_message(chat_id, "Enter how many tasks the referred user must complete for the fixed bonus.\n<code>0</code> = bonus is paid as soon as the user starts the bot (after joining the required channels).\n<code>1</code>, <code>2</code>... = after that many approved tasks:", reply_markup=getCancelMenu())
+        user_states[chat_id] = "admin_awaiting_ref_tasks"
+        answer_callback(call["id"])
+    elif data == "ref_set_bonus":
+        send_message(chat_id, f"{PEM['pin']} Send the commission:\n<code>10%</code> → percent of each approved task\n<code>10</code> → fixed ৳10 bonus", reply_markup=getCancelMenu())
+        user_states[chat_id] = "admin_awaiting_ref_bonus"
+        answer_callback(call["id"])
+    elif data == "admin_back":
+        delete_message(chat_id, msg_id)
+        answer_callback(call["id"])
+    elif data == "admin_password":
+        t, kb = pw_panel()
+        send_message(chat_id, t, reply_markup=kb)
+        answer_callback(call["id"])
+    elif re.fullmatch(r"pw_set:(ig|fb|both)", data):
+        which = data.split(":")[1]
+        name = {"ig": "Instagram", "fb": "Facebook", "both": "Instagram and Facebook"}[which]
+        send_message(chat_id, f"{PEM['key']} Send the new password for <b>{name}</b>:", reply_markup=getCancelMenu())
+        user_states[chat_id] = f"admin_awaiting_pw:{which}"
+        answer_callback(call["id"])
+    elif data == "pw_reset":
+        admin_settings["passwords"] = {}
+        save_db()
+        t, kb = pw_panel()
+        if msg_id:
+            edit_message(chat_id, msg_id, t, reply_markup=kb)
+        else:
+            send_message(chat_id, t, reply_markup=kb)
+        answer_callback(call["id"], "Reset to default")
+    
+    # NEW admin panel button handlers for FB and IG guides
+    elif data == "admin_set_ig_guide":
+        send_message(chat_id, "Send the message (text, photo, video, audio, voice, document) for the 'Instagram Work Video' (shown when the user opens the Instagram task):")
+        user_states[chat_id] = "admin_awaiting_ig_guide"
+        answer_callback(call["id"])
+    elif data == "admin_set_fb_guide":
+        send_message(chat_id, "Send the message (text, photo, video, audio, voice, document) for the 'Facebook Work Video' (shown when the user opens the Facebook task):")
+        user_states[chat_id] = "admin_awaiting_fb_guide"
+        answer_callback(call["id"])
+        
+    elif data in ("admin_set_nu_fb", "admin_set_nu_ig"):
+        fb = data.endswith("fb")
+        send_message(chat_id, f"Send the video (or photo / text / document) for the 'New User - {'Facebook' if fb else 'Instagram'}' tutorial:", reply_markup=getCancelMenu())
+        user_states[chat_id] = "admin_awaiting_nu_fb" if fb else "admin_awaiting_nu_ig"
+        answer_callback(call["id"])
+    elif data == "admin_withdraw_methods":
+        t, kb = wd_admin_list()
+        edit_message(chat_id, msg_id, t, reply_markup=kb)
+        answer_callback(call["id"])
+    elif re.fullmatch(r"wm[tmci]?:\w+", data) and data.split(":")[1] in WD_M:
+        op, k = data.split(":")[0], data.split(":")[1]
+        if op == "wmt":
+            admin_settings.setdefault("wd", {}).setdefault(k, {})["on"] = not wd_on(k)
+            save_db()
+        if op in ("wm", "wmt"):
+            t, kb = wd_admin_detail(k)
+            edit_message(chat_id, msg_id, t, reply_markup=kb)
+        elif op == "wmi":
+            send_message(chat_id, f"{PEM['pin']} Send ONE premium emoji (or its numeric ID) for <b>{WD_M[k][1]}</b>:", reply_markup=getCancelMenu())
+            user_states[chat_id] = f"admin_awaiting_wd_emoji:{k}"
+        elif op == "wmm":
+            send_message(chat_id, f"{WD_M[k][1]}: সর্বনিম্ন কত টাকা উত্তোলন করা যাবে লিখুন:", reply_markup=getCancelMenu())
+            user_states[chat_id] = f"admin_awaiting_wd_min:{k}"
+        else:
+            send_message(chat_id, f"{PEM['pin']} <b>ফরম্যাট:</b>\n<code>10%</code> লিখলে ইউজার যত টাকা উইথড্র করবে তার ১০% কাটা হবে।\n<code>10</code> লিখলে যত টাকাই উইথড্র করুক ১০ টাকা কাটা হবে।")
+            send_message(chat_id, f"{WD_M[k][1]}: চার্জ লিখুন:", reply_markup=getCancelMenu())
+            user_states[chat_id] = f"admin_awaiting_wd_charge:{k}"
+        answer_callback(call["id"])
+    elif data == "admin_pending_wd":
+        t, kb = wd_pending_list()
+        if msg_id and call.get("id"):
+            edit_message(chat_id, msg_id, t, reply_markup=kb)
+        else:
+            send_message(chat_id, t, reply_markup=kb)
+        answer_callback(call["id"])
+    elif re.fullmatch(r"wv:\w+", data):
+        w = next((x for x in withdrawals if x["id"] == data.split(":")[1]), None)
+        if not w:
+            answer_callback(call["id"], "Not found.", show_alert=True)
+        else:
+            edit_message(chat_id, msg_id, wd_details(w, w["status"]), reply_markup=wd_kb(w, True) if w["status"] == "pending" else {"inline_keyboard": [[ib("Back", "admin_pending_wd", "6109360506319935223", "danger")]]})
+            answer_callback(call["id"])
+    elif re.fullmatch(r"w[ar]:\w+", data):
+        w = next((x for x in withdrawals if x["id"] == data.split(":")[1]), None)
+        if not w or w["status"] != "pending":
+            answer_callback(call["id"], "Already processed.", show_alert=True)
+        else:
+            wd_process(w, data.startswith("wa"))
+            edit_message(chat_id, msg_id, wd_details(w, w["status"]), reply_markup={"inline_keyboard": [[ib("Pending Withdraw", "admin_pending_wd", "6206118633370818254", "primary")]]})
+            answer_callback(call["id"], "Approved" if data.startswith("wa") else "Rejected")
+    elif data == "admin_download_db":
+        send_document(chat_id, DB_FILE)
+        answer_callback(call["id"], "Database sent!")
+    elif data == "admin_upload_db":
+        send_message(chat_id, "Send the database.json file to upload.")
+        user_states[chat_id] = "admin_awaiting_db"
+        answer_callback(call["id"])
+    elif data == "owner_manage_admins":
+        if str(chat_id) != str(ADMIN_ID):
+            answer_callback(call["id"], "Owner only.", show_alert=True)
             return
+        kb = [
+            [{"text": "Add Admin", "icon_custom_emoji_id": "6312260233171312151", "callback_data": "admin_add_admin", "style": "success"}],
+            [{"text": "Remove Admin", "icon_custom_emoji_id": "6188343249791358585", "callback_data": "admin_remove_admin", "style": "danger"}],
+            [{"text": "View Admins", "icon_custom_emoji_id": "6188447235244562676", "callback_data": "admin_view_admins", "style": "primary"}],
+            [{"text": "Back to Admin", "icon_custom_emoji_id": "5352597830089347330", "callback_data": "admin_back", "style": "primary"}]
+        ]
+        send_message(chat_id, f"{PEM['crown']} <b>Manage Admins</b>\nHere you can add or remove admin access.", reply_markup={"inline_keyboard": kb})
+        answer_callback(call["id"])
+    elif data == "admin_add_admin":
+        if str(chat_id) != str(ADMIN_ID): return answer_callback(call["id"], "Owner only.", show_alert=True)
+        send_message(chat_id, "Enter the User ID of the new admin:")
+        user_states[chat_id] = "owner_awaiting_add_admin"
+        answer_callback(call["id"])
+    elif data == "admin_remove_admin":
+        if str(chat_id) != str(ADMIN_ID): return answer_callback(call["id"], "Owner only.", show_alert=True)
+        send_message(chat_id, "Enter the User ID to remove from admins:")
+        user_states[chat_id] = "owner_awaiting_remove_admin"
+        answer_callback(call["id"])
+    elif data == "admin_view_admins":
+        if str(chat_id) != str(ADMIN_ID): return answer_callback(call["id"], "Owner only.", show_alert=True)
+        admins = admin_settings.get("admins", [])
+        if not admins:
+            txt = "No extra admins added."
+        else:
+            txt = "<b>Current Admins:</b>\n"
+            for a in admins:
+                txt += f"- <code>{a}</code>\n"
+        send_message(chat_id, txt)
+        answer_callback(call["id"])
+    else:
+        answer_callback(call["id"])
 
-        if text in ["🔓 রেফার লক: চালু", "🔒 রেফার লক: বন্ধ"]:
-            ns = not is_refer_lock_enabled()
-            set_refer_lock(ns)
-            await update.message.reply_text(f"✅ রেফার লক *{'চালু' if ns else 'বন্ধ'}*।", parse_mode="Markdown", reply_markup=admin_keyboard())
+SESS_FILE = "sessions.json"
+_sess_last = {}
+
+def load_sessions():
+    try:
+        with open(SESS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for k, v in data.items():
+            cid = int(k)
+            if v.get("state") and v["state"] != "main":
+                user_states[cid] = v["state"]
+            if v.get("task"):
+                user_current_task[cid] = v["task"]
+            if v.get("temp"):
+                user_temp_data[cid] = v["temp"]
+            _sess_last[cid] = v
+    except Exception:
+        pass
+
+def persist_session(cid):
+    if cid is None:
+        return
+    cur = {"state": user_states.get(cid, "main"), "task": user_current_task.get(cid), "temp": user_temp_data.get(cid)}
+    if cur["state"] == "main" and not cur["task"] and not cur["temp"]:
+        if cid not in _sess_last:
             return
+        _sess_last.pop(cid, None)
+    elif _sess_last.get(cid) == cur:
+        return
+    else:
+        _sess_last[cid] = cur
+    try:
+        with open(SESS_FILE, "w", encoding="utf-8") as f:
+            json.dump({str(k): v for k, v in _sess_last.items()}, f)
+    except Exception:
+        pass
 
-        if text == "➕ পেমেন্ট মেথড যোগ":
-            context.user_data["state"] = "admin_add_method"
-            await update.message.reply_text("নতুন পেমেন্ট মেথডের নাম লিখুন:")
-            return
+def handle_message(msg):
+    try:
+        _handle_message(msg)
+    finally:
+        persist_session(msg.get("chat", {}).get("id"))
 
-        if text == "💵 ইউজার ব্যালেন্স সেট":
-            context.user_data["state"] = "admin_set_user_balance"
-            await update.message.reply_text("ফরম্যাট: `USER_ID NEW_BALANCE`", parse_mode="Markdown")
-            return
+def handle_callback(call):
+    try:
+        _handle_callback(call)
+    finally:
+        persist_session(call.get("message", {}).get("chat", {}).get("id"))
 
-        if text == "✅ অ্যাকাউন্ট Approve/Reject":
-            context.user_data["state"] = "admin_acc_decision"
-            await update.message.reply_text("লিখুন: `approve ID` বা `reject ID`", parse_mode="Markdown")
-            return
-
-        if text == "🧾 উইথড্র Approve/Reject":
-            context.user_data["state"] = "admin_wd_decision"
-            await update.message.reply_text("লিখুন: `approve ID` বা `reject ID`", parse_mode="Markdown")
-            return
-
-        if text == "📋 পেন্ডিং অ্যাকাউন্ট":
-            conn = sqlite3.connect(DB_PATH)
-            rows = conn.execute("SELECT id, user_id, platform, account_username FROM account_submissions WHERE status = 'pending' ORDER BY id DESC LIMIT 10").fetchall()
-            conn.close()
-            await update.message.reply_text("\n".join([f"`#{r[0]}` {r[2]} | `{r[1]}` | `{r[3]}` (`/view_acc {r[0]}`)" for r in rows]) or "পেন্ডিং নেই।", parse_mode="Markdown", reply_markup=admin_keyboard())
-            return
-
-        if text == "💳 পেন্ডিং উইথড্র":
-            conn = sqlite3.connect(DB_PATH)
-            rows = conn.execute("SELECT id, user_id, method, account_number, amount FROM withdrawals WHERE status = 'pending' ORDER BY id DESC LIMIT 10").fetchall()
-            conn.close()
-            await update.message.reply_text("\n".join([f"`#{r[0]}` `{r[1]}` {r[2]} `{r[3]}` {r[4]:.2f}৳" for r in rows]) or "পেন্ডিং নেই।", parse_mode="Markdown", reply_markup=admin_keyboard())
-            return
-
-        if text == "📊 বট স্ট্যাটাস":
-            conn = sqlite3.connect(DB_PATH)
-            tu = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-            ts = conn.execute("SELECT COUNT(*) FROM account_submissions").fetchone()[0]
-            pw = conn.execute("SELECT COUNT(*) FROM withdrawals WHERE status = 'pending'").fetchone()[0]
-            conn.close()
-            await update.message.reply_text(f"📊 ইউজার: {tu} | সাবমিশন: {ts} | পেন্ডিং উইথড্র: {pw} | মিনিমাম উইথড্র: {get_min_withdraw():.0f}৳", reply_markup=admin_keyboard())
-            return
-
-    await update.message.reply_text("নিচের বাটন ব্যবহার করুন অথবা /start চাপুন।", reply_markup=main_keyboard(user.id))
-
-
-# ==========================================
-# ৭. অ্যাপ্লিকেশন রান
-# ==========================================
 def main():
-    init_db()
-    app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
-    app.add_handler(CommandHandler("start", start_cmd))
-    app.add_handler(CommandHandler("export_pending", export_pending_cmd))
-    app.add_handler(CommandHandler("set_proof_channel", set_proof_channel_cmd))
-    app.add_handler(CommandHandler("approve_acc", approve_acc_cmd))
-    app.add_handler(CommandHandler("reject_acc", reject_acc_cmd))
-    app.add_handler(CommandHandler("view_acc", view_acc_cmd))
-    app.add_handler(CommandHandler("approve_wd", approve_wd_cmd))
-    app.add_handler(CommandHandler("reject_wd", reject_wd_cmd))
-    app.add_handler(CommandHandler("del_prod", del_prod_cmd))
-    app.add_handler(CommandHandler("del_task", del_task_cmd))
-    app.add_handler(CommandHandler("deliver", deliver_order_cmd))
-    app.add_handler(CommandHandler("cancel_order", cancel_order_cmd))
-    app.add_handler(CommandHandler("set_channel", set_channel_cmd))
-    app.add_handler(CommandHandler("set_support", set_support_cmd))
-    app.add_handler(CallbackQueryHandler(admin_inline_callback))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-    logger.info("Bot is running...")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    global bot_username, bot_id
+    load_db()
+    load_sessions()
+    res = api_call("getMe")
+    if res.get("ok"):
+        bot_username = res["result"].get("username", bot_username)
+        bot_id = res["result"].get("id")
+        print(f"Bot started successfully: @{bot_username}")
+    else:
+        print("Error connecting to bot API. Please check your TOKEN.")
+        return
 
+    api_call("setMyCommands", {"commands": [{"command": "start", "description": "Start the bot"}]})
+    api_call("setChatMenuButton", {"menu_button": {"type": "commands"}})
+    offset = None
+    while True:
+        try:
+            updates = api_call(f"getUpdates?timeout=50&offset={offset}")
+            if updates and "result" in updates:
+                for update in updates["result"]:
+                    offset = update["update_id"] + 1
+                    if "message" in update:
+                        handle_message(update["message"])
+                    elif "callback_query" in update:
+                        handle_callback(update["callback_query"])
+        except Exception as e:
+            import traceback; traceback.print_exc()
+            time.sleep(2)
 
 if __name__ == "__main__":
     main()
