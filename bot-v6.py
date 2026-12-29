@@ -868,12 +868,14 @@ def usr_info(uid):
     return t, {"inline_keyboard": rows}
 
 # --- Task helpers ---
-TASK_PASS = "abdta@16"
+TASK_PASS = "Razikul@30"
 _U_FIRST = ['rahim', 'karim', 'sajal', 'arif', 'tanvir', 'shakil', 'rony', 'rifat', 'tamim', 'hasan', 'anik', 'joy', 'fahim', 'rubel', 'sumon', 'nabil', 'sakib']
 _U_LAST = ['khan', 'ahmed', 'ali', 'islam', 'miah', 'sarker', 'hasan', 'rana']
 TASK_NAME = {"fb": "Facebook Cookies", "ig": "Instagram 2FA", "tw": "Twitter 2FA+Cook"}
 
-def default_password(): return f"abdta@{datetime.now(timezone(timedelta(hours=6))).strftime('%d')}"
+def default_password():
+    return f"Razikul@{datetime.now(timezone(timedelta(hours=6))).strftime('%d')}"
+
 def task_password(k): return (admin_settings.get("passwords") or {}).get(k) or default_password()
 
 def pw_panel():
@@ -912,28 +914,61 @@ def start_task(chat_id, k):
     if lim > 0 and today_user_tasks(chat_id) >= lim:
         send_message(chat_id, f"{PEM['warn']} আপনার আজকের কাজের লিমিট ({lim} টি) শেষ! আগামীকাল আবার কাজ করুন।", reply_markup=getMainMenu(chat_id))
         return
+
     if k == "tw":
-        price = rates.get("tw_2fa_cook", 5.70); un = gen_username(); pw = html.escape(task_password("tw"))
-        txt = (f"{PEM['tw']} <b>টুইটার কাজ</b>\n────────────────\n"
-               f"🟢 <b>নিচের তথ্য দিয়ে Twitter একাউন্ট খুলুন ({price:.2f} ৳):</b>\n\n"
-               f"👤 Username: <code>{un}</code>\n🔑 Password: <code>{pw}</code>\n\n"
-               f"একাউন্ট খুলে ২এফএ অন করুন এবং <b>{btn_label('set2fa')}</b> বাটনে চাপ দিন।")
+        price = rates.get("tw_2fa_cook", 5.70)
+        un = gen_username()
+        pw = html.escape(task_password("tw"))
+        txt = (
+            f"🐦 <b>Twitter 2FA+Cook কাজ</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"👤 Username: <code>{un}</code>\n"
+            f"🔑 Password: <code>{pw}</code>\n\n"
+            f"━━━━━━━━━━━━━━━━━━━━━\n"
+            f"🧾 উপরের ইউজারনেম ও পাসওয়ার্ড দিয়ে Twitter (X) অ্যাকাউন্ট খুলুন, তারপর 2FA (Authenticator অ্যাপ) চালু করুন।\n\n"
+            f"👇 এরপর নিচের <b>{btn_label('set2fa')}</b> বাটনে ক্লিক করুন 👋"
+        )
         task = {"k": "tw", "platform": "Twitter 2FA+Cook", "providedDetails": f"Username: {un}", "reward": price, "accUsername": un, "password": task_password("tw")}
         kb = getTwActionMenu()
+
     elif k == "fb":
-        price = rates["fb_cookies"]; fn, ln = gen_fb_name(); pw = html.escape(task_password("fb"))
-        txt = f"{PEM['fb']} <b>Facebook Cookies ({price:.2f}৳)</b>\nFirst Name: <code>{fn}</code>\nLast Name: <code>{ln}</code>\nPassword: <code>{pw}</code>"
+        price = rates["fb_cookies"]
+        fn, ln = gen_fb_name()
+        pw = html.escape(task_password("fb"))
+        txt = (
+            f"📘 <b>Facebook Cookies কাজ</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"👤 First Name: <code>{fn}</code>\n"
+            f"👤 Last Name: <code>{ln}</code>\n"
+            f"🔑 Password: <code>{pw}</code>\n\n"
+            f"━━━━━━━━━━━━━━━━━━━━━\n"
+            f"🧾 উপরের নাম ও পাসওয়ার্ড দিয়ে Facebook অ্যাকাউন্ট খুলুন, তারপর প্রোফাইল লিংক থেকে UID সংগ্রহ করুন।\n\n"
+            f"👇 এরপর নিচের <b>{btn_label('send_uid')}</b> বাটনে ক্লিক করুন 👋"
+        )
         task = {"k": "fb", "platform": "FB Cookies", "providedDetails": f"{fn} {ln}", "reward": price, "password": task_password("fb")}
         kb = getFbActionMenu()
+
     else:
-        price = rates["ig_2fa"]; un = gen_username(); pw = html.escape(task_password("ig"))
-        txt = f"{PEM['ig']} <b>Instagram 2FA ({price:.2f}৳)</b>\nUsername: <code>{un}</code>\nPassword: <code>{pw}</code>"
+        price = rates["ig_2fa"]
+        un = gen_username()
+        pw = html.escape(task_password("ig"))
+        txt = (
+            f"📸 <b>Instagram 2FA কাজ</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"👤 Username: <code>{un}</code>\n"
+            f"🔑 Password: <code>{pw}</code>\n\n"
+            f"━━━━━━━━━━━━━━━━━━━━━\n"
+            f"🧾 উপরের ইউজারনেম ও পাসওয়ার্ড দিয়ে Instagram অ্যাকাউন্ট খুলুন, তারপর 2FA (Authenticator অ্যাপ) চালু করুন।\n\n"
+            f"👇 এরপর নিচের <b>{btn_label('set2fa')}</b> বাটনে ক্লিক করুন 👋"
+        )
         task = {"k": "ig", "platform": "Instagram 2FA", "providedDetails": f"Username: {un}", "reward": price, "accUsername": un, "password": task_password("ig")}
         kb = getIgActionMenu()
-    res = send_message(chat_id, txt, reply_markup=kb)
+
+    res = send_message(chat_id, txt, reply_markup=kb, auto=False)
     try: task["msg_id"] = res["result"]["message_id"]
     except: pass
-    user_current_task[chat_id] = task; user_states[chat_id] = "main"
+    user_current_task[chat_id] = task
+    user_states[chat_id] = "main"
 
 def submit_task(chat_id, username):
     task = user_current_task.get(chat_id); k = (task or {}).get("k")
