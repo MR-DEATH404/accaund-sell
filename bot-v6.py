@@ -48,8 +48,8 @@ except Exception:
 # ==========================================
 # Configuration
 # ==========================================
-TOKEN = "9016422567:AAHhM90CCZeYlqP8lIaPPRtM7MGowN6SveQ"  # <-- আপনার বট টোকেন
-ADMIN_ID = 5644709171          # <-- আপনার অ্যাডমিন আইডি
+TOKEN = os.environ.get("TOKEN", "9016422567:AAHhM90CCZeYlqP8lIaPPRtM7MGowN6SveQ")  # <-- আপনার বট টোকেন
+ADMIN_ID = int(os.environ.get("ADMIN_ID", 5644709171))                            # <-- আপনার অ্যাডমিন আইডি
 
 BASE_URL = f"https://api.telegram.org/bot{TOKEN}"
 DB_FILE = "database.json"
@@ -139,6 +139,7 @@ admin_settings = {
     "proxy_price": 10.0,
     "proxy_stock": [],           # প্রক্সি লিস্ট
     "promo_codes": {},           # {"CODE": {"amount": 5.0, "limit": 10, "used": []}}
+    "promo_on": True,            # প্রোমো কোড চালু/বন্ধ
     "last_backup": 0
 }
 bot_username = "EasyIncomeX_bot"
@@ -164,7 +165,7 @@ def load_db():
                     admin_settings[k] = v
                 for k, dv in [("admins", []), ("join_channels", []), ("support_links", []),
                               ("wd", {}), ("buttons", {}), ("passwords", {}),
-                              ("proxy_stock", []), ("promo_codes", {})]:
+                              ("proxy_stock", []), ("promo_codes", {}), ("promo_on", True)]:
                     if k not in admin_settings: admin_settings[k] = dv
         except:
             pass
@@ -521,8 +522,7 @@ def cp_kb(p):
         [ib("🔙 Back", "admin_cp", "6109360506319935223", "danger")]]}
 
 def sub_ident(s):
-    if s.get("platform") == "FB Cookies":
-        return str(s.get("uid") or "")
+    if s.get("platform") == "FB Cookies": return str(s.get("uid") or "")
     return str(s.get("accUsername") or s.get("userSubmission", "")).strip()
 
 def pending_subs(p): return [s for s in submissions if s.get("status") == "pending" and s.get("platform") == CP[p][1]]
@@ -784,7 +784,6 @@ def wd_process(w, ok):
     save_db()
     if ok:
         send_message(uid, f"{PEM['ok']} <b>পেমেন্ট সফল হয়েছে!</b>\nআপনার {w['amount']:g}৳ ({WD_M[w['method']][0]}) পেমেন্ট পাঠানো হয়েছে।")
-        # পেমেন্ট প্রুফ চ্যানেলে অটো পোস্ট
         pch = admin_settings.get("proof_channel", "")
         if pch:
             masked_name = (str((u or {}).get("first_name") or "User")[:3] + "***")
@@ -967,18 +966,22 @@ def _handle_message(msg):
 
     # User States (Promo / Admin Inputs / Tasks)
     if state == "awaiting_promo":
+        if not admin_settings.get("promo_on", True):
+            send_message(chat_id, f"{PEM['warn']} প্রোমো কোড সিস্টেমটি বর্তমানে বন্ধ আছে।", reply_markup=getMainMenu(chat_id))
+            user_states[chat_id] = "main"; return
         code = text.strip().upper()
         promos = admin_settings.get("promo_codes", {})
         if code not in promos:
             send_message(chat_id, f"{PEM['no']} ভুল বা মেয়াদোত্তীর্ণ প্রোমো কোড!", reply_markup=getMainMenu(chat_id))
         else:
             p = promos[code]
-            if chat_id in p["used"]:
-                send_message(chat_id, f"{PEM['warn']} আপনি এই কোডটি আগেই ব্যবহার করেছেন!", reply_markup=getMainMenu(chat_id))
-            elif len(p["used"]) >= p["limit"]:
+            used_ids = [int(x) for x in p.get("used", [])]
+            if int(chat_id) in used_ids:
+                send_message(chat_id, f"{PEM['warn']} আপনি এই কোডটি আগেই ব্যবহার করেছেন! একই কোড দ্বিতীয়বার ব্যবহার করা যাবে না।", reply_markup=getMainMenu(chat_id))
+            elif len(used_ids) >= int(p["limit"]):
                 send_message(chat_id, f"{PEM['no']} এই প্রোমো কোডের লিমিট শেষ!", reply_markup=getMainMenu(chat_id))
             else:
-                p["used"].append(chat_id)
+                p.setdefault("used", []).append(int(chat_id))
                 users[chat_id]["balance"] += p["amount"]
                 users[chat_id]["totalEarned"] += p["amount"]
                 save_db()
@@ -1118,6 +1121,8 @@ def _handle_message(msg):
             msg_l += f"<b>{i}.</b> {nm} — <b>৳{u.get('totalEarned', 0):.2f}</b>\n"
         send_message(chat_id, msg_l, reply_markup=getMainMenu(chat_id))
     elif is_btn(text, "promo"):
+        if not admin_settings.get("promo_on", True):
+            send_message(chat_id, f"{PEM['warn']} প্রোমো কোড সিস্টেমটি বর্তমানে বন্ধ আছে।", reply_markup=getMainMenu(chat_id)); return
         send_message(chat_id, "🎟 আপনার <b>প্রোমো কোডটি</b> লিখে পাঠান:", reply_markup=getCancelMenu())
         user_states[chat_id] = "awaiting_promo"
     elif is_btn(text, "proxy"):
@@ -1207,22 +1212,55 @@ def _handle_callback(call):
 
     if not is_admin(chat_id): answer_callback(call["id"], "Not authorized.", show_alert=True); return
 
-    # Admin New Features
+    # Admin New Features (ON/OFF Controls)
     if data == "admin_maint":
         admin_settings["maintenance"] = not admin_settings.get("maintenance", False); save_db()
-        st = "ON (বট বন্ধ)" if admin_settings["maintenance"] else "OFF (বট চালু)"
-        send_message(chat_id, f"🔧 <b>মেইনটেন্যান্স মোড এখন: {st}</b>"); answer_callback(call["id"])
-    elif data == "admin_bonus_limits":
-        kb = [[ib("💰 ডেইলি বোনাস সেট", "set_db_amt")], [ib("🚦 ডেইলি টাস্ক লিমিট সেট", "set_dt_lim")],
-              [ib(f"বোনাস: {'ON' if admin_settings.get('daily_bonus_on', True) else 'OFF'}", "tog_db", style="success")]]
-        send_message(chat_id, f"🎁 বোনাস: ৳{admin_settings.get('daily_bonus', 1)}\n🚦 টাস্ক লিমিট: {admin_settings.get('daily_task_limit', 0)} (0=আনলিমিটেড)", reply_markup={"inline_keyboard": kb})
-        answer_callback(call["id"])
-    elif data == "set_db_amt": send_message(chat_id, "ডেইলি বোনাসের পরিমাণ লিখুন:", reply_markup=getCancelMenu()); user_states[chat_id] = "admin_awaiting_bonus_amt"; answer_callback(call["id"])
-    elif data == "set_dt_lim": send_message(chat_id, "একজন ইউজার দিনে সর্বোচ্চ কয়টি কাজ করতে পারবে লিখুন (0 দিলে আনলিমিটেড):", reply_markup=getCancelMenu()); user_states[chat_id] = "admin_awaiting_task_limit"; answer_callback(call["id"])
-    elif data == "tog_db": admin_settings["daily_bonus_on"] = not admin_settings.get("daily_bonus_on", True); save_db(); answer_callback(call["id"], "Updated!")
-    elif data == "admin_promo":
+        st = "ON (বট সাময়িকভাবে বন্ধ)" if admin_settings["maintenance"] else "OFF (বট চালু আছে)"
+        kb = {"inline_keyboard": [[ib("🟢 বট চালু করুন (OFF)" if admin_settings["maintenance"] else "🔴 মেইনটেন্যান্স চালু করুন (ON)", "admin_maint", style="success" if admin_settings["maintenance"] else "danger")]]}
+        if msg_id: edit_message(chat_id, msg_id, f"🔧 <b>মেইনটেন্যান্স মোড এখন: {st}</b>", reply_markup=kb)
+        else: send_message(chat_id, f"🔧 <b>মেইনটেন্যান্স মোড এখন: {st}</b>", reply_markup=kb)
+        answer_callback(call["id"], "Updated!")
+
+    elif data in ("admin_bonus_limits", "tog_db"):
+        if data == "tog_db":
+            admin_settings["daily_bonus_on"] = not admin_settings.get("daily_bonus_on", True); save_db()
+        on = admin_settings.get("daily_bonus_on", True)
+        kb = {"inline_keyboard": [
+            [ib("💰 ডেইলি বোনাস সেট", "set_db_amt")],
+            [ib("🚦 ডেইলি টাস্ক লিমিট সেট", "set_dt_lim")],
+            [ib(f"ডেইলি বোনাস: {'🟢 ON' if on else '🔴 OFF'}", "tog_db", style="success" if on else "danger")]
+        ]}
+        txt = f"🎁 <b>ডেইলি বোনাস:</b> {'ON' if on else 'OFF'} (৳{admin_settings.get('daily_bonus', 1)})\n🚦 <b>টাস্ক লিমিট:</b> {admin_settings.get('daily_task_limit', 0)} (0 = আনলিমিটেড)"
+        if data == "tog_db" and msg_id: edit_message(chat_id, msg_id, txt, reply_markup=kb)
+        else: send_message(chat_id, txt, reply_markup=kb)
+        answer_callback(call["id"], "Updated!" if data == "tog_db" else "")
+
+    elif data == "set_db_amt":
+        send_message(chat_id, "ডেইলি বোনাসের পরিমাণ লিখুন:", reply_markup=getCancelMenu())
+        user_states[chat_id] = "admin_awaiting_bonus_amt"; answer_callback(call["id"])
+
+    elif data == "set_dt_lim":
+        send_message(chat_id, "একজন ইউজার দিনে সর্বোচ্চ কয়টি কাজ করতে পারবে লিখুন (0 দিলে আনলিমিটেড):", reply_markup=getCancelMenu())
+        user_states[chat_id] = "admin_awaiting_task_limit"; answer_callback(call["id"])
+
+    elif data in ("admin_promo", "tog_promo"):
+        if data == "tog_promo":
+            admin_settings["promo_on"] = not admin_settings.get("promo_on", True); save_db()
+        on = admin_settings.get("promo_on", True)
+        cnt = len(admin_settings.get("promo_codes", {}))
+        kb = {"inline_keyboard": [
+            [ib("➕ নতুন প্রোমো কোড তৈরি", "promo_create", style="primary")],
+            [ib(f"প্রোমো কোড: {'🟢 ON' if on else '🔴 OFF'}", "tog_promo", style="success" if on else "danger")]
+        ]}
+        txt = f"🎟 <b>প্রোমো কোড সিস্টেম:</b> {'ON' if on else 'OFF'}\nমোট তৈরি করা কোড: <b>{cnt} টি</b>"
+        if data == "tog_promo" and msg_id: edit_message(chat_id, msg_id, txt, reply_markup=kb)
+        else: send_message(chat_id, txt, reply_markup=kb)
+        answer_callback(call["id"], "Updated!" if data == "tog_promo" else "")
+
+    elif data == "promo_create":
         send_message(chat_id, "নতুন প্রোমো কোড তৈরি করতে পাঠান:\n<code>CODE AMOUNT LIMIT</code>\nযেমন: <code>EID2026 5 20</code>", reply_markup=getCancelMenu())
         user_states[chat_id] = "admin_awaiting_promo_create"; answer_callback(call["id"])
+
     elif data == "admin_proxy":
         kb = [[ib("➕ প্রক্সি স্টক যোগ", "px_add")], [ib("💰 প্রক্সির দাম সেট", "px_price")]]
         send_message(chat_id, f"🛒 স্টক: {len(admin_settings.get('proxy_stock', []))} টি\nদাম: ৳{admin_settings.get('proxy_price', 10)}", reply_markup={"inline_keyboard": kb})
@@ -1295,14 +1333,23 @@ def main():
         print(f"Bot started: @{bot_username}")
     else:
         print("Error: Invalid TOKEN"); return
+    
     offset = None
+    processed_updates = set()
+    
     while True:
         try:
             auto_backup_check()
             updates = api_call(f"getUpdates?timeout=50&offset={offset}")
             if updates and "result" in updates:
                 for update in updates["result"]:
-                    offset = update["update_id"] + 1
+                    uid = update["update_id"]
+                    offset = uid + 1
+                    if uid in processed_updates:
+                        continue
+                    processed_updates.add(uid)
+                    if len(processed_updates) > 500:
+                        processed_updates.clear()
                     if "message" in update: _handle_message(update["message"])
                     elif "callback_query" in update: _handle_callback(update["callback_query"])
         except Exception as e:
