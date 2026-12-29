@@ -353,9 +353,9 @@ BTN_DEF = {
     'proxy':       ("🛒 প্রক্সি কিনুন", "6109561463544747928", "primary"),
     'lang':        ("🌐 ভাষা পরিবর্তন", "5408854183610688918", "danger"),
     'admin_panel': ("⚙️ Admin Panel", "6053063247530039664", "danger"),
-    'ig_task':     ("Instagram 2FA", "5281024850096301559", "success"),
-    'fb_task':     ("Facebook Cookies", "6235748783817234507", "success"),
-    'tw_task':     ("Twitter 2FA+Cook", "5429584388403105995", "primary"),
+    'ig_task':     ("📸 Instagram 2FA", "5281024850096301559", "success"),
+    'fb_task':     ("📘 Facebook Cookies", "6235748783817234507", "success"),
+    'tw_task':     ("✖️ Twitter 2FA+Cook", "5281024850096301559", "primary"),
     'set2fa':      ("🔐 2FA Set", "5429405838345265327", "success"),
     'send_uid':    ("🆔 Send UID", "5353001161878182134", "success"),
     'howto':       ("▶️ Task Tutorial", "5278611117130653414", "primary"),
@@ -382,7 +382,7 @@ def btn_label(key): return btn_over(key).get("text") or BTN_DEF[key][0]
 EM_DEF = {
     'em_fb': ("Facebook emoji", "6235748783817234507", "📘"),
     'em_ig': ("Instagram emoji", "5281024850096301559", "📸"),
-    'em_tw': ("Twitter emoji", "5429584388403105995", "𝕏"),
+    'em_tw': ("Twitter emoji", "5281024850096301559", "✖️"),
 }
 
 def em_premium(name): o = btn_over("em_" + name); return o["emoji"] if "emoji" in o else EM_DEF["em_" + name][1]
@@ -446,11 +446,9 @@ def getMainMenu(chat_id=None):
 
 def getWorkMenu():
     kb = []
-    row1 = []
-    if btn_on("fb_task"): row1.append(B("fb_task", fb_suffix()))
-    if btn_on("ig_task"): row1.append(B("ig_task", ig_suffix()))
-    if row1: kb.append(row1)
     if btn_on("tw_task"): kb.append([B("tw_task", tw_suffix())])
+    if btn_on("fb_task"): kb.append([B("fb_task", fb_suffix())])
+    if btn_on("ig_task"): kb.append([B("ig_task", ig_suffix())])
     kb.append([B("back")])
     return {"keyboard": kb, "resize_keyboard": True}
 
@@ -878,12 +876,7 @@ TASK_NAME = {"fb": "Facebook Cookies", "ig": "Instagram 2FA", "tw": "Twitter 2FA
 def default_password():
     return f"Razikul@{datetime.now(timezone(timedelta(hours=6))).strftime('%d')}"
 
-def task_password(k):
-    base = (admin_settings.get("passwords") or {}).get(k)
-    day = datetime.now(timezone(timedelta(hours=6))).strftime('%d')
-    if not base:
-        return f"Razikul@{day}"
-    return f"{base}{day}"
+def task_password(k): return (admin_settings.get("passwords") or {}).get(k) or default_password()
 
 def pw_panel():
     t = f"{PEM['key']} <b>Password Settings</b>\n\n"
@@ -997,6 +990,22 @@ def send_guide(chat_id, guide):
     if method: api_call(method, {"chat_id": chat_id, gtype: guide.get("fileId", ""), "caption": guide.get("caption", ""), "parse_mode": "HTML"})
 
 # --- Message Handler ---
+def admin_manage_panel():
+    adms = admin_settings.get("admins", [])
+    t = f"{PEM['crown']} <b>Manage Admins</b>\n━━━━━━━━━━━━━━━━\n"
+    t += f"👑 Main Admin: <code>{ADMIN_ID}</code>\n\n"
+    if adms:
+        t += "<b>অ্যাড করা সাব-অ্যাডমিনরা:</b>\n"
+        for i, a in enumerate(adms, 1):
+            t += f"{i}. <code>{a}</code>\n"
+    else:
+        t += "বর্তমানে কোনো সাব-অ্যাডমিন অ্যাড করা নেই।"
+    rows = [[ib("➕ Add Admin", "adm_add", "6312260233171312151")]]
+    for a in adms:
+        rows.append([ib(f"🗑 Remove {a}", f"adm_rem:{a}", "6052869226677410910")])
+    rows.append([ib("🔙 Back", "admin_back", "6109360506319935223")])
+    return t, {"inline_keyboard": rows}
+
 def _handle_message(msg):
     chat_id = msg.get("chat", {}).get("id")
     if not chat_id: return
@@ -1123,6 +1132,29 @@ def _handle_message(msg):
     elif state == "admin_awaiting_proof_ch":
         admin_settings["proof_channel"] = norm_channel(text) or ""; save_db(); user_states[chat_id] = "main"
         send_message(chat_id, f"{PEM['ok']} পেমেন্ট প্রুফ চ্যানেল: {admin_settings['proof_channel']}", reply_markup=getMainMenu(chat_id)); return
+
+    elif state == "admin_awaiting_add_admin":
+        if str(chat_id) != str(ADMIN_ID):
+            user_states[chat_id] = "main"
+            return
+        aid_str = bn2en(text).strip()
+        if not aid_str.isdigit():
+            send_message(chat_id, "❌ সঠিক Telegram User ID (শুধু সংখ্যা) দিন!", reply_markup=getCancelMenu()); return
+        aid = int(aid_str)
+        if str(aid) == str(ADMIN_ID):
+            send_message(chat_id, "⚠️ আপনি নিজেই মেইন অ্যাডমিন!", reply_markup=getCancelMenu()); return
+        adms = admin_settings.setdefault("admins", [])
+        if aid in adms:
+            send_message(chat_id, "⚠️ এই আইডিটি আগেই অ্যাডমিন হিসেবে আছে!", reply_markup=getMainMenu(chat_id))
+        else:
+            adms.append(aid)
+            save_db()
+            send_message(chat_id, f"{PEM['ok']} <code>{aid}</code> সফলভাবে অ্যাডমিন হিসেবে যুক্ত করা হয়েছে!", reply_markup=getMainMenu(chat_id))
+            send_message(aid, f"{PEM['crown']} <b>অভিনন্দন!</b> আপনাকে বটের অ্যাডমিন (Sub-Admin) করা হয়েছে।", reply_markup=getMainMenu(aid), auto=False)
+        user_states[chat_id] = "main"
+        t, kb = admin_manage_panel()
+        send_message(chat_id, t, reply_markup=kb, auto=False)
+        return
 
     elif state.startswith("admin_awaiting_pw:"):
         target = state.split(":")[1]
@@ -1558,6 +1590,32 @@ def _handle_callback(call):
         answer_callback(call["id"], "ডিফল্ট পাসওয়ার্ড রিসেট হয়েছে!", show_alert=True)
     elif data == "admin_download_db": send_document(chat_id, DB_FILE); answer_callback(call["id"])
     elif data == "admin_upload_db": send_message(chat_id, "database.json ফাইলটি পাঠান:"); user_states[chat_id] = "admin_awaiting_db"; answer_callback(call["id"])
+    elif data == "owner_manage_admins":
+        if str(chat_id) != str(ADMIN_ID):
+            answer_callback(call["id"], "শুধুমাত্র মেইন অ্যাডমিন এটি ব্যবহার করতে পারবেন!", show_alert=True); return
+        t, kb = admin_manage_panel()
+        if msg_id: edit_message(chat_id, msg_id, t, reply_markup=kb)
+        else: send_message(chat_id, t, reply_markup=kb, auto=False)
+        answer_callback(call["id"])
+    elif data == "adm_add":
+        if str(chat_id) != str(ADMIN_ID):
+            answer_callback(call["id"], "শুধুমাত্র মেইন অ্যাডমিন এটি ব্যবহার করতে পারবেন!", show_alert=True); return
+        send_message(chat_id, "নতুন অ্যাডমিন বানাতে তার <b>Telegram User ID (UID)</b> লিখে পাঠান:", reply_markup=getCancelMenu())
+        user_states[chat_id] = "admin_awaiting_add_admin"
+        answer_callback(call["id"])
+    elif data.startswith("adm_rem:"):
+        if str(chat_id) != str(ADMIN_ID):
+            answer_callback(call["id"], "শুধুমাত্র মেইন অ্যাডমিন এটি ব্যবহার করতে পারবেন!", show_alert=True); return
+        aid = int(data.split(":")[1])
+        adms = admin_settings.get("admins", [])
+        if aid in adms:
+            adms.remove(aid)
+            save_db()
+            send_message(aid, f"{PEM['warn']} আপনাকে বটের অ্যাডমিন পদ থেকে রিমুভ করা হয়েছে।", reply_markup=getMainMenu(aid), auto=False)
+        t, kb = admin_manage_panel()
+        if msg_id: edit_message(chat_id, msg_id, t, reply_markup=kb)
+        else: send_message(chat_id, t, reply_markup=kb, auto=False)
+        answer_callback(call["id"], f"{aid} রিমুভ করা হয়েছে!", show_alert=True)
     elif data == "admin_back": delete_message(chat_id, msg_id); answer_callback(call["id"])
     else: answer_callback(call["id"])
 
