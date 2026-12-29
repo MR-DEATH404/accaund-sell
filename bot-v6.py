@@ -418,9 +418,21 @@ ADMIN_MODE = {}
 def getMainMenu(chat_id=None):
     if chat_id is not None and chat_id in ADMIN_MODE and is_admin(chat_id):
         return getAdminReplyMenu(chat_id)
-    flat = [B(k, chat_id=chat_id) for k in MAIN_KEYS if btn_on(k)]
+    
+    # যেসব বাটন Admin থেকে OFF করা থাকবে, সেগুলো হোম পেজে দেখাবে না
+    flat = []
+    for k in MAIN_KEYS:
+        if not btn_on(k):
+            continue
+        if k == "bonus" and not admin_settings.get("daily_bonus_on", True):
+            continue
+        if k == "promo" and not admin_settings.get("promo_on", True):
+            continue
+        flat.append(B(k, chat_id=chat_id))
+        
     kb = [flat[i:i + 2] for i in range(0, len(flat), 2)]
-    if chat_id is not None and is_admin(chat_id): kb.append([B("admin_panel")])
+    if chat_id is not None and is_admin(chat_id):
+        kb.append([B("admin_panel")])
     return {"keyboard": kb, "resize_keyboard": True}
 
 def getWorkMenu():
@@ -809,18 +821,12 @@ def wd_admin_detail(k):
         [ib("Set Min", f"wmm:{k}"), ib("Set Charge", f"wmc:{k}")],
         [ib("🔙 Back", "admin_withdraw_methods", style="danger")]]}
 
-# ---- User Search & BAN System ----
+# ---- User Search & MANUAL BAN System ----
 def is_banned(uid): return (not is_admin(uid)) and bool(users.get(uid, {}).get("banned"))
 
 def add_strike(uid):
-    if is_admin(uid) or uid not in users: return
-    users[uid]["strikes"] = users[uid].get("strikes", 0) + 1
-    if users[uid]["strikes"] >= 3:
-        users[uid]["banned"] = True; save_db()
-        send_message(uid, f"{PEM['ban']} <b>বারবার ডুপ্লিকেট বা ভুল তথ্য দেওয়ার কারণে আপনাকে বট থেকে অটো-ব্যান করা হয়েছে!</b>")
-    else:
-        save_db()
-        send_message(uid, f"{PEM['warn']} ওয়ার্নিং ({users[uid]['strikes']}/3)! ৩ বার ভুল/ডুপ্লিকেট তথ্য দিলে অটো-ব্যান হবেন।")
+    # অটো-ব্যান সম্পূর্ণ বন্ধ করা হয়েছে (শুধু ম্যানুয়াল ব্যান কাজ করবে)
+    return
 
 def usr_find(q):
     q = bn2en(q)
@@ -831,17 +837,19 @@ def usr_find(q):
     return None
 
 def usr_info(uid):
-    u = users.get(uid, {}); banned = is_banned(uid)
+    u = users.get(uid, {})
+    banned = bool(u.get("banned", False))
     cnt = lambda st: len([x for x in submissions if x["userId"] == uid and x["status"] == st])
     t = (f"{PEM['user']} <b>ইউজার তথ্য (ID: <code>{uid}</code>)</b>\n━━━━━━━━━━━━━━━━\n"
          f"👤 নাম: {html.escape(str(u.get('first_name') or 'N/A'))}\n"
          f"💰 ব্যালেন্স: <b>{u.get('balance', 0):g} ৳</b>\n"
          f"🤑 মোট আয়: <b>{u.get('totalEarned', 0):g} ৳</b>\n"
          f"✅ সম্পন্ন: {cnt('approved')} | ⏳ পেন্ডিং: {cnt('pending')}\n"
-         f"⚠️ স্ট্রাইক: {u.get('strikes', 0)}/3\n"
          f"🚫 স্ট্যাটাস: <b>{'ব্যানড (BANNED)' if banned else 'সক্রিয় (ACTIVE)'}</b>")
-    rows = [[ib("➕ Add Balance", f"ub_add:{uid}", style="success"), ib("➖ Cut Balance", f"ub_sub:{uid}", style="danger")]]
-    if not is_admin(uid):
+    rows = [
+        [ib("➕ Add Balance", f"ub_add:{uid}", style="success"), ib("➖ Cut Balance", f"ub_sub:{uid}", style="danger")]
+    ]
+    if str(uid) != str(ADMIN_ID):
         rows.append([ib("✅ Unban User" if banned else "🚫 Ban User", f"ub_ban:{uid}", style="success" if banned else "danger")])
     return t, {"inline_keyboard": rows}
 
@@ -1059,11 +1067,9 @@ def _handle_message(msg):
     elif state == "awaiting_ig_2fa":
         task = user_current_task.get(chat_id)
         if not task or not valid_2fa(text):
-            add_strike(chat_id)
             send_message(chat_id, f"{PEM['no']} 2FA Key সঠিক নয়!", reply_markup=getCancelMenu()); return
         key = text.replace(" ", "").strip().upper()
         if any(x.get("key") == key and x.get("status") == "pending" for x in submissions):
-            add_strike(chat_id)
             send_message(chat_id, f"{PEM['no']} এই 2FA Key টি ইতিমধ্যে পেন্ডিং আছে!", reply_markup=getCancelMenu()); return
         task["key"] = key
         if task.get("k") == "tw":
@@ -1076,7 +1082,7 @@ def _handle_message(msg):
     elif state == "awaiting_tw_cookies":
         task = user_current_task.get(chat_id)
         if len(text.strip()) < 20:
-            add_strike(chat_id); send_message(chat_id, f"{PEM['no']} সঠিক টুইটার কুকিজ দিন!", reply_markup=getCancelMenu()); return
+            send_message(chat_id, f"{PEM['no']} সঠিক টুইটার কুকিজ দিন!", reply_markup=getCancelMenu()); return
         task["cookies"] = text.strip()
         send_message(chat_id, f"{PEM['ok']} কুকিজ রেকর্ড হয়েছে! সাবমিট করতে <b>{btn_label('done')}</b> চাপুন।", reply_markup=getDoneMenu())
         user_states[chat_id] = "awaiting_confirm"; return
@@ -1091,7 +1097,7 @@ def _handle_message(msg):
     elif state == "awaiting_fb_cookies":
         task = user_current_task.get(chat_id)
         if validate_fb_cookies(text, task["uid"]) is False:
-            add_strike(chat_id); send_message(chat_id, f"{PEM['no']} সঠিক কুকিজ দিন!", reply_markup=getCancelMenu()); return
+            send_message(chat_id, f"{PEM['no']} সঠিক কুকিজ দিন!", reply_markup=getCancelMenu()); return
         task["cookies"] = text.strip()
         send_message(chat_id, f"{PEM['ok']} কুকিজ রেকর্ড হয়েছে! সাবমিট করতে <b>{btn_label('done')}</b> চাপুন।", reply_markup=getDoneMenu())
         user_states[chat_id] = "awaiting_confirm"; return
@@ -1223,16 +1229,19 @@ def _handle_callback(call):
 
     elif data in ("admin_bonus_limits", "tog_db"):
         if data == "tog_db":
-            admin_settings["daily_bonus_on"] = not admin_settings.get("daily_bonus_on", True); save_db()
+            admin_settings["daily_bonus_on"] = not admin_settings.get("daily_bonus_on", True)
+            save_db()
         on = admin_settings.get("daily_bonus_on", True)
         kb = {"inline_keyboard": [
             [ib("💰 ডেইলি বোনাস সেট", "set_db_amt")],
             [ib("🚦 ডেইলি টাস্ক লিমিট সেট", "set_dt_lim")],
-            [ib(f"ডেইলি বোনাস: {'🟢 ON' if on else '🔴 OFF'}", "tog_db", style="success" if on else "danger")]
+            [ib(f"ডেইলি বোনাস: {'🟢 ON (দেখাবে)' if on else '🔴 OFF (লুকানো)'}", "tog_db", style="success" if on else "danger")]
         ]}
-        txt = f"🎁 <b>ডেইলি বোনাস:</b> {'ON' if on else 'OFF'} (৳{admin_settings.get('daily_bonus', 1)})\n🚦 <b>টাস্ক লিমিট:</b> {admin_settings.get('daily_task_limit', 0)} (0 = আনলিমিটেড)"
-        if data == "tog_db" and msg_id: edit_message(chat_id, msg_id, txt, reply_markup=kb)
-        else: send_message(chat_id, txt, reply_markup=kb)
+        txt = f"🎁 <b>ডেইলি বোনাস:</b> {'ON (হোম পেজে দেখাবে)' if on else 'OFF (হোম পেজ থেকে লুকানো)'} (৳{admin_settings.get('daily_bonus', 1)})\n🚦 <b>টাস্ক লিমিট:</b> {admin_settings.get('daily_task_limit', 0)} (0 = আনলিমিটেড)"
+        if data == "tog_db" and msg_id:
+            edit_message(chat_id, msg_id, txt, reply_markup=kb)
+        else:
+            send_message(chat_id, txt, reply_markup=kb)
         answer_callback(call["id"], "Updated!" if data == "tog_db" else "")
 
     elif data == "set_db_amt":
@@ -1245,16 +1254,19 @@ def _handle_callback(call):
 
     elif data in ("admin_promo", "tog_promo"):
         if data == "tog_promo":
-            admin_settings["promo_on"] = not admin_settings.get("promo_on", True); save_db()
+            admin_settings["promo_on"] = not admin_settings.get("promo_on", True)
+            save_db()
         on = admin_settings.get("promo_on", True)
         cnt = len(admin_settings.get("promo_codes", {}))
         kb = {"inline_keyboard": [
             [ib("➕ নতুন প্রোমো কোড তৈরি", "promo_create", style="primary")],
-            [ib(f"প্রোমো কোড: {'🟢 ON' if on else '🔴 OFF'}", "tog_promo", style="success" if on else "danger")]
+            [ib(f"প্রোমো কোড: {'🟢 ON (দেখাবে)' if on else '🔴 OFF (লুকানো)'}", "tog_promo", style="success" if on else "danger")]
         ]}
-        txt = f"🎟 <b>প্রোমো কোড সিস্টেম:</b> {'ON' if on else 'OFF'}\nমোট তৈরি করা কোড: <b>{cnt} টি</b>"
-        if data == "tog_promo" and msg_id: edit_message(chat_id, msg_id, txt, reply_markup=kb)
-        else: send_message(chat_id, txt, reply_markup=kb)
+        txt = f"🎟 <b>প্রোমো কোড সিস্টেম:</b> {'ON (হোম পেজে দেখাবে)' if on else 'OFF (হোম পেজ থেকে লুকানো)'}\nমোট তৈরি করা কোড: <b>{cnt} টি</b>"
+        if data == "tog_promo" and msg_id:
+            edit_message(chat_id, msg_id, txt, reply_markup=kb)
+        else:
+            send_message(chat_id, txt, reply_markup=kb)
         answer_callback(call["id"], "Updated!" if data == "tog_promo" else "")
 
     elif data == "promo_create":
@@ -1270,16 +1282,40 @@ def _handle_callback(call):
     elif data == "admin_proof":
         send_message(chat_id, "পেমেন্ট প্রুফ চ্যানেলের @username পাঠান:", reply_markup=getCancelMenu()); user_states[chat_id] = "admin_awaiting_proof_ch"; answer_callback(call["id"])
 
-    # Standard Admin Callbacks
-    elif data == "admin_usersearch": send_message(chat_id, "ইউজারের ID বা @username পাঠান:", reply_markup=getCancelMenu()); user_states[chat_id] = "admin_awaiting_usersearch"; answer_callback(call["id"])
-    elif re.fullmatch(r"ub_(add|sub|ban):\d+", data):
-        op, uid = data[3:6], int(data.split(":")[1])
-        if op == "ban":
-            users[uid]["banned"] = not users[uid].get("banned"); save_db()
-            send_message(uid, "🚫 আপনাকে বট থেকে ব্যান করা হয়েছে।" if users[uid]["banned"] else "✅ আপনাকে আনব্যান করা হয়েছে।")
-            t, kb = usr_info(uid); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"], "Done")
+    # Standard Admin Callbacks (Manual User Ban / Balance)
+    elif data == "admin_usersearch":
+        send_message(chat_id, "ইউজারের ID বা @username পাঠান:", reply_markup=getCancelMenu())
+        user_states[chat_id] = "admin_awaiting_usersearch"; answer_callback(call["id"])
+    elif data.startswith(("ub_add:", "ub_sub:", "ub_ban:")):
+        op, uid_str = data.split(":", 1)
+        uid = int(uid_str)
+        if uid not in users:
+            answer_callback(call["id"], "ইউজার পাওয়া যায়নি!", show_alert=True)
+            return
+        if op == "ub_ban":
+            if str(uid) == str(ADMIN_ID):
+                answer_callback(call["id"], "মেইন অ্যাডমিনকে ব্যান করা যাবে না!", show_alert=True)
+                return
+            current_ban = bool(users[uid].get("banned", False))
+            users[uid]["banned"] = not current_ban
+            save_db()
+            if users[uid]["banned"]:
+                send_message(uid, f"{PEM['ban']} <b>আপনাকে বট থেকে ব্যান করা হয়েছে!</b>")
+                answer_callback(call["id"], "ইউজারকে ব্যান করা হয়েছে!", show_alert=True)
+            else:
+                users[uid]["strikes"] = 0
+                save_db()
+                send_message(uid, f"{PEM['ok']} <b>আপনাকে আনব্যান করা হয়েছে! এখন আবার কাজ করতে পারবেন।</b>")
+                answer_callback(call["id"], "ইউজারকে আনব্যান করা হয়েছে!", show_alert=True)
+            t, kb = usr_info(uid)
+            res = edit_message(chat_id, msg_id, t, reply_markup=kb)
+            if not res.get("ok"):
+                send_message(chat_id, t, reply_markup=kb)
         else:
-            send_message(chat_id, "টাকার পরিমাণ লিখুন:", reply_markup=getCancelMenu()); user_states[chat_id] = f"admin_ub_amt:{op}:{uid}"; answer_callback(call["id"])
+            mode = "add" if op == "ub_add" else "sub"
+            send_message(chat_id, "টাকার পরিমাণ লিখুন:", reply_markup=getCancelMenu())
+            user_states[chat_id] = f"admin_ub_amt:{mode}:{uid}"
+            answer_callback(call["id"])
     elif data == "admin_users":
         send_message(chat_id, f"📊 ইউজার: {len(users)} | কাজ: {len(submissions)} | ব্যালেন্স: ৳{sum(u.get('balance', 0) for u in users.values()):.2f}"); answer_callback(call["id"])
     elif data == "admin_broadcast": send_message(chat_id, "মেসেজ লিখুন:"); user_states[chat_id] = "admin_awaiting_broadcast"; answer_callback(call["id"])
