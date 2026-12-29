@@ -1167,6 +1167,31 @@ def _handle_message(msg):
         send_message(chat_id, t, reply_markup=kb, auto=False)
         return
 
+    elif state.startswith("admin_cz_rename:"):
+        k = state.split(":", 1)[1]
+        new_name = text.strip()
+        if not new_name:
+            send_message(chat_id, "❌ সঠিক নাম লিখুন!", reply_markup=getCancelMenu()); return
+        cz_save(k, text=new_name)
+        user_states[chat_id] = "main"
+        t, kb = cz_detail(k)
+        send_message(chat_id, f"{PEM['ok']} বাটনের নাম আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
+        return
+
+    elif state.startswith("admin_cz_emoji:"):
+        k = state.split(":", 1)[1]
+        eid = text.strip()
+        if eid.lower() in ("none", "off", "0", "remove"):
+            cz_save(k, emoji="")
+        elif eid.isdigit() and len(eid) >= 10:
+            cz_save(k, emoji=eid)
+        else:
+            send_message(chat_id, "❌ সঠিক Custom Emoji ID (শুধু সংখ্যা) দিন অথবা <code>none</code> লিখুন!", reply_markup=getCancelMenu()); return
+        user_states[chat_id] = "main"
+        t, kb = cz_detail(k)
+        send_message(chat_id, f"{PEM['ok']} ইমোজি আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
+        return
+
     elif state.startswith("admin_awaiting_pw:"):
         target = state.split(":")[1]
         new_pw = text.strip()
@@ -1578,6 +1603,38 @@ def _handle_callback(call):
     elif data == "admin_customize": edit_message(chat_id, msg_id, "🎨 <b>Customize</b>", reply_markup=cz_list_kb()); answer_callback(call["id"])
     elif data.startswith("czs:"): t, kb = cz_detail(data[4:]); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"])
     elif data.startswith("czt:"): cz_save(data[4:], on=not btn_on(data[4:])); t, kb = cz_detail(data[4:]); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"])
+    elif data.startswith("czn:"):
+        k = data[4:]
+        user_states[chat_id] = f"admin_cz_rename:{k}"
+        send_message(chat_id, f"✏️ <b>{html.escape(btn_label(k))}</b> বাটনের নতুন নাম লিখে পাঠান:", reply_markup=getCancelMenu(), auto=False)
+        answer_callback(call["id"])
+    elif data.startswith("cze:"):
+        k = data[4:]
+        user_states[chat_id] = f"admin_cz_emoji:{k}"
+        send_message(chat_id, f"😀 <b>{html.escape(btn_label(k))}</b> বাটনের নতুন <b>Custom Emoji ID</b> লিখে পাঠান (ইমোজি বাদ দিতে <code>none</code> লিখুন):", reply_markup=getCancelMenu(), auto=False)
+        answer_callback(call["id"])
+    elif data.startswith("czc:"):
+        k = data[4:]
+        rows = [
+            [ib("🔵 Blue (Primary)", f"czsc:{k}:primary"), ib("🟢 Green (Success)", f"czsc:{k}:success")],
+            [ib("🔴 Red (Danger)", f"czsc:{k}:danger"), ib("⚪ Default (Grey)", f"czsc:{k}:default")],
+            [ib("🔙 Back", f"czs:{k}")]
+        ]
+        edit_message(chat_id, msg_id, f"🎨 <b>{html.escape(btn_label(k))}</b> বাটনের কালার সিলেক্ট করুন:", reply_markup={"inline_keyboard": rows})
+        answer_callback(call["id"])
+    elif data.startswith("czsc:"):
+        _, k, st_col = data.split(":")
+        cz_save(k, style=st_col)
+        t, kb = cz_detail(k)
+        edit_message(chat_id, msg_id, t, reply_markup=kb)
+        answer_callback(call["id"], f"কালার আপডেট: {STYLE_NAMES.get(st_col, st_col)}!", show_alert=True)
+    elif data.startswith("czr:"):
+        k = data[4:]
+        admin_settings.setdefault("buttons", {}).pop(k, None)
+        save_db()
+        t, kb = cz_detail(k)
+        edit_message(chat_id, msg_id, t, reply_markup=kb)
+        answer_callback(call["id"], "ডিফল্ট অবস্থায় রিসেট করা হয়েছে!", show_alert=True)
     elif data == "admin_withdraw_methods": t, kb = wd_admin_list(); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"])
     elif data.startswith(("wm:", "wmt:")):
         k = data.split(":")[1]
