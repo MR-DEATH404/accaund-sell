@@ -355,8 +355,7 @@ async def try_release_refer_bonus(user_id: int, context: ContextTypes.DEFAULT_TY
                 await context.bot.send_message(
                     chat_id=referrer_id,
                     text=(
-                        f"🎉 অভিনন্দন! আপনার রেফার করা ইউজার (`{user_id}`) ভেরিফাই হয়েছে।
-"
+                        f"🎉 অভিনন্দন! আপনার রেফার করা ইউজার (`{user_id}`) ভেরিফাই হয়েছে।\n"
                         f"লক করা *{bonus_amount:.2f} টাকা* রেফার বোনাস আপনার ব্যালেন্সে যোগ করা হয়েছে!"
                     ),
                     parse_mode="Markdown",
@@ -573,8 +572,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await context.bot.send_message(
                 chat_id=referrer_id,
                 text=(
-                    f"👤 আপনার রেফারে নতুন ইউজার যুক্ত হয়েছে।
-"
+                    f"👤 আপনার রেফারে নতুন ইউজার যুক্ত হয়েছে।\n"
                     f"🔒 রেফার বোনাস লক চালু আছে—ইউজার অন্তত ১টি অ্যাকাউন্ট Approve/Verify করলে "
                     f"আপনি *{bonus_amount:.2f} টাকা* বোনাস পাবেন।"
                 ),
@@ -586,22 +584,15 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lang = get_user_lang(user.id)
     if lang == "en":
         welcome_text = (
-            f"🏢 Welcome to the Main Menu, {user.first_name}! 👋
-
-"
-            "Complete tasks, buy proxies, and earn via referrals.
-"
+            f"🏢 Welcome to the Main Menu, {user.first_name}! 👋\n\n"
+            "Complete tasks, buy proxies, and earn via referrals.\n"
             f"Current referral bonus: *{bonus_amount:.2f} BDT* per referral."
         )
     else:
         welcome_text = (
-            f"🏢 আপনাকে প্রধান মেনুতে ফিরিয়ে আনা হয়েছে!
-"
-            f"স্বাগতম, {user.first_name}! 👋
-
-"
-            "এখানে কাজ সম্পন্ন করে, প্রক্সি কিনে এবং রেফার করে আয় করতে পারবেন।
-"
+            f"🏢 আপনাকে প্রধান মেনুতে ফিরিয়ে আনা হয়েছে!\n"
+            f"স্বাগতম, {user.first_name}! 👋\n\n"
+            "এখানে কাজ সম্পন্ন করে, প্রক্সি কিনে এবং রেফার করে আয় করতে পারবেন।\n"
             f"বর্তমান রেফার বোনাস: *{bonus_amount:.2f} টাকা* প্রতি রেফারে।"
         )
     await update.message.reply_text(welcome_text, parse_mode="Markdown", reply_markup=main_keyboard(user.id))
@@ -658,22 +649,14 @@ async def view_acc_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     uid, plat, u_acc, p_acc, key2fa, code2fa, cookies, rew, st = row
     await update.message.reply_text(
-        f"📄 **সাবমিশন #{sub_id} বিস্তারিত:**
-"
-        f"👤 ইউজার: `{uid}`
-"
-        f"📌 টাস্ক: {plat} ({rew:.2f}৳) | স্ট্যাটাস: `{st}`
-"
-        f"🆔 Username: `{u_acc}`
-"
-        f"🛡 Password: `{p_acc}`
-"
-        f"🔑 2FA Key: `{key2fa or 'N/A'}`
-"
-        f"🔢 2FA Code: `{code2fa or 'N/A'}`
-"
-        f"🍪 **Cookies:**
-`{cookies or 'দেওয়া হয়নি'}`",
+        f"📄 **সাবমিশন #{sub_id} বিস্তারিত:**\n"
+        f"👤 ইউজার: `{uid}`\n"
+        f"📌 টাস্ক: {plat} ({rew:.2f}৳) | স্ট্যাটাস: `{st}`\n"
+        f"🆔 Username: `{u_acc}`\n"
+        f"🛡 Password: `{p_acc}`\n"
+        f"🔑 2FA Key: `{key2fa or 'N/A'}`\n"
+        f"🔢 2FA Code: `{code2fa or 'N/A'}`\n"
+        f"🍪 **Cookies:**\n`{cookies or 'দেওয়া হয়নি'}`",
         parse_mode="Markdown",
     )
 
@@ -710,8 +693,7 @@ async def process_account_decision(update: Update, context: ContextTypes.DEFAULT
         await try_release_refer_bonus(user_id, context)
         status_bn = "✅ Approved"
         user_msg = (
-            f"🎉 আপনার *{platform}* অ্যাকাউন্ট (#{sub_id}) **Approve** করা হয়েছে!
-"
+            f"🎉 আপনার *{platform}* অ্যাকাউন্ট (#{sub_id}) **Approve** করা হয়েছে!\n"
             f"💰 আপনার ব্যালেন্সে *{reward:.2f} টাকা* যোগ করা হয়েছে।"
         )
     else:
@@ -774,14 +756,10 @@ async def process_withdraw_decision(update: Update, context: ContextTypes.DEFAUL
     if decision == "approved":
         status_bn = "✅ Approved"
         user_msg = (
-            f"✅ Payout Completed!
-"
-            f"User: `{user_id}`
-"
-            f"Amount: {amount:.2f} BDT
-"
-            f"Method: {method}
-"
+            f"✅ Payout Completed!\n"
+            f"User: `{user_id}`\n"
+            f"Amount: {amount:.2f} BDT\n"
+            f"Method: {method}\n"
             f"Account: `{number}`"
         )
     else:
@@ -846,8 +824,7 @@ async def deliver_order_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if len(context.args) < 2:
         await update.message.reply_text(
-            "ব্যবহার: `/deliver ORDER_ID ডেলিভারি_তথ্য`
-উদাহরণ: `/deliver 1 IP:PORT:USER:PASS`",
+            "ব্যবহার: `/deliver ORDER_ID ডেলিভারি_তথ্য`\nউদাহরণ: `/deliver 1 IP:PORT:USER:PASS`",
             parse_mode="Markdown",
         )
         return
@@ -879,11 +856,8 @@ async def deliver_order_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await context.bot.send_message(
             chat_id=uid,
             text=(
-                f"🎉 আপনার অর্ডার **#{oid}** ({pname}) ডেলিভার হয়েছে!
-
-"
-                f"📦 ডেলিভারি তথ্য:
-`{delivery_data}`"
+                f"🎉 আপনার অর্ডার **#{oid}** ({pname}) ডেলিভার হয়েছে!\n\n"
+                f"📦 ডেলিভারি তথ্য:\n`{delivery_data}`"
             ),
             parse_mode="Markdown",
         )
@@ -966,8 +940,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         context.user_data["state"] = "awaiting_2fa_key_input"
         await update.message.reply_text(
-            "🔑 আপনার Authenticator অ্যাপ থেকে পাওয়া **2FA Secret Key** টি এখানে পেস্ট করুন:
-"
+            "🔑 আপনার Authenticator অ্যাপ থেকে পাওয়া **2FA Secret Key** টি এখানে পেস্ট করুন:\n"
             "_(যেমন: `JBSWY3DPEHPK3PXP`)_",
             parse_mode="Markdown",
             reply_markup=ReplyKeyboardMarkup(
@@ -991,16 +964,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         cookies_status = "✅ সেট করা আছে" if context.user_data.get("cookies_data") else "❌ এখনো দেওয়া হয়নি"
         await update.message.reply_text(
-            f"✅ **2FA Key সফলভাবে সেট হয়েছে!**
-
-"
-            f"🔑 **2FA Key:** `{two_fa_key}`
-"
-            f"🔢 **জেনারেটকৃত 2FA কোড:** `{generated_code}`
-"
-            f"🍪 **একাউন্ট কুকিজ:** {cookies_status}
-
-"
+            f"✅ **2FA Key সফলভাবে সেট হয়েছে!**\n\n"
+            f"🔑 **2FA Key:** `{two_fa_key}`\n"
+            f"🔢 **জেনারেটকৃত 2FA কোড:** `{generated_code}`\n"
+            f"🍪 **একাউন্ট কুকিজ:** {cookies_status}\n\n"
             f"📌 কুকিজ যুক্ত করতে **🍪 একাউন্ট কুকিজ বসান** বাটনে চাপুন, অথবা সরাসরি **✅ সাবমিট করুন** বাটনে ক্লিক করুন 🔻",
             parse_mode="Markdown",
             reply_markup=after_2fa_code_keyboard(user.id),
@@ -1014,8 +981,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         context.user_data["state"] = "awaiting_cookies_input"
         await update.message.reply_text(
-            "🍪 **একাউন্টের Cookies (কুকিজ) পেস্ট করুন:**
-"
+            "🍪 **একাউন্টের Cookies (কুকিজ) পেস্ট করুন:**\n"
             "_(Cookie-Editor থেকে কপি করা JSON বা কুকি টেক্সট এখানে পাঠান)_",
             parse_mode="Markdown",
             reply_markup=ReplyKeyboardMarkup(
@@ -1034,18 +1000,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["state"] = "awaiting_2fa_submit"
         preview = text[:45] + "..." if len(text) > 45 else text
         await update.message.reply_text(
-            f"✅ **একাউন্ট কুকিজ সফলভাবে যুক্ত হয়েছে!**
-
-"
-            f"👤 **Username:** `{context.user_data.get('gen_username', '')}`
-"
-            f"🔑 **2FA Key:** `{context.user_data.get('two_fa_key', '')}`
-"
-            f"🔢 **2FA Code:** `{context.user_data.get('two_fa_code', '')}`
-"
-            f"🍪 **Cookies:** `{preview}`
-
-"
+            f"✅ **একাউন্ট কুকিজ সফলভাবে যুক্ত হয়েছে!**\n\n"
+            f"👤 **Username:** `{context.user_data.get('gen_username', '')}`\n"
+            f"🔑 **2FA Key:** `{context.user_data.get('two_fa_key', '')}`\n"
+            f"🔢 **2FA Code:** `{context.user_data.get('two_fa_code', '')}`\n"
+            f"🍪 **Cookies:** `{preview}`\n\n"
             f"🟩 সব তথ্য ঠিক থাকলে নিচের **✅ সাবমিট করুন** বাটনে ক্লিক করুন 🔻",
             parse_mode="Markdown",
             reply_markup=after_2fa_code_keyboard(user.id),
@@ -1057,8 +1016,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             new_code = generate_6digit_2fa_code()
             context.user_data["two_fa_code"] = new_code
             await update.message.reply_text(
-                f"🔄 **নতুন 2FA কোড জেনারেট হয়েছে:** `{new_code}`
-"
+                f"🔄 **নতুন 2FA কোড জেনারেট হয়েছে:** `{new_code}`\n"
                 f"কুকিজ বসাতে বা সাবমিট করতে নিচের বাটন ব্যবহার করুন 🔻",
                 parse_mode="Markdown",
                 reply_markup=after_2fa_code_keyboard(user.id),
@@ -1096,22 +1054,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         cook_label = "✅ যুক্ত হয়েছে" if cookies_data else "⚠️ দেওয়া হয়নি"
         context.user_data.clear()
         await update.message.reply_text(
-            f"✅ **সাবমিট সম্পন্ন হয়েছে!**
-
-"
-            f"🆔 সাবমিশন ID: `#{sub_id}`
-"
-            f"📌 কাজ: *{platform}*
-"
-            f"👤 Username: `{acc_user}`
-"
-            f"🔑 2FA Key: `{two_fa_key}`
-"
-            f"🍪 Cookies: {cook_label}
-"
-            f"💰 সম্ভাব্য আয়: *{reward:.2f} ৳*
-
-"
+            f"✅ **সাবমিট সম্পন্ন হয়েছে!**\n\n"
+            f"🆔 সাবমিশন ID: `#{sub_id}`\n"
+            f"📌 কাজ: *{platform}*\n"
+            f"👤 Username: `{acc_user}`\n"
+            f"🔑 2FA Key: `{two_fa_key}`\n"
+            f"🍪 Cookies: {cook_label}\n"
+            f"💰 সম্ভাব্য আয়: *{reward:.2f} ৳*\n\n"
             f"⏳ অ্যাডমিন প্যানেলে এটি পাঠানো হয়েছে! ভেরিফাই হলে ব্যালেন্স যোগ হবে।",
             parse_mode="Markdown",
             reply_markup=main_keyboard(user.id),
@@ -1123,25 +1072,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await context.bot.send_message(
                     chat_id=admin_id,
                     text=(
-                        f"📥 **নতুন 2FA+Cookies সাবমিশন (#{sub_id})**
-"
-                        f"ইউজার: `{user.id}` (@{user.username or 'N/A'})
-"
-                        f"টাস্ক: {platform} ({reward:.2f}৳)
-"
-                        f"Username: `{acc_user}`
-"
-                        f"Password: `{acc_pass}`
-"
-                        f"2FA Key: `{two_fa_key}`
-"
-                        f"2FA Code: `{two_fa_code}`
-"
-                        f"Cookies: `{cook_preview}`
-
-"
-                        f"সম্পূর্ণ দেখতে: `/view_acc {sub_id}`
-"
+                        f"📥 **নতুন 2FA+Cookies সাবমিশন (#{sub_id})**\n"
+                        f"ইউজার: `{user.id}` (@{user.username or 'N/A'})\n"
+                        f"টাস্ক: {platform} ({reward:.2f}৳)\n"
+                        f"Username: `{acc_user}`\n"
+                        f"Password: `{acc_pass}`\n"
+                        f"2FA Key: `{two_fa_key}`\n"
+                        f"2FA Code: `{two_fa_code}`\n"
+                        f"Cookies: `{cook_preview}`\n\n"
+                        f"সম্পূর্ণ দেখতে: `/view_acc {sub_id}`\n"
                         f"`/approve_acc {sub_id}` | `/reject_acc {sub_id}`"
                     ),
                     parse_mode="Markdown",
@@ -1153,18 +1092,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if text in ["▶️ কিভাবে কাজ করব", "▶️ How to Work"]:
         tut_url = context.user_data.get("tutorial_link") or get_setting("tutorial_url", "https://t.me/AdminSupport")
         await update.message.reply_text(
-            f"📖 **কিভাবে কাজ করবেন:**
-
-"
-            f"১. বট থেকে দেওয়া **Username** ও **Password** কপি করে অ্যাকাউন্ট খুলুন।
-"
-            f"২. অ্যাকাউন্টের Security সেটিংস থেকে **2FA (Authenticator App)** চালু করুন।
-"
-            f"৩. নিচের **🔐 2FA Set** বাটনে ক্লিক করে আপনার 2FA Secret Key দিন।
-"
-            f"৪. বট 2FA কোড জেনারেট করে দিলে **🍪 একাউন্ট কুকিজ বসান** বাটনে কুকিজ দিন এবং **✅ সাবমিট করুন** বাটনে চাপুন।
-
-"
+            f"📖 **কিভাবে কাজ করবেন:**\n\n"
+            f"১. বট থেকে দেওয়া **Username** ও **Password** কপি করে অ্যাকাউন্ট খুলুন।\n"
+            f"২. অ্যাকাউন্টের Security সেটিংস থেকে **2FA (Authenticator App)** চালু করুন।\n"
+            f"৩. নিচের **🔐 2FA Set** বাটনে ক্লিক করে আপনার 2FA Secret Key দিন।\n"
+            f"৪. বট 2FA কোড জেনারেট করে দিলে **🍪 একাউন্ট কুকিজ বসান** বাটনে কুকিজ দিন এবং **✅ সাবমিট করুন** বাটনে চাপুন।\n\n"
             f"🎥 ভিডিও টিউটোরিয়াল / গাইড: {tut_url}",
             parse_mode="Markdown",
         )
@@ -1200,8 +1132,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         context.user_data.clear()
         await update.message.reply_text(
-            f"⏳ অ্যাডমিন প্যানেলে এটি পাঠানো হয়েছে!
-*{platform}* অ্যাকাউন্ট (#{sub_id}) সাবমিট হয়েছে।",
+            f"⏳ অ্যাডমিন প্যানেলে এটি পাঠানো হয়েছে!\n*{platform}* অ্যাকাউন্ট (#{sub_id}) সাবমিট হয়েছে।",
             parse_mode="Markdown",
             reply_markup=main_keyboard(user.id),
         )
@@ -1210,17 +1141,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await context.bot.send_message(
                     chat_id=admin_id,
                     text=(
-                        f"📥 নতুন অ্যাকাউন্ট সাবমিশন (#{sub_id})
-"
-                        f"ইউজার: `{user.id}` (@{user.username or 'N/A'})
-"
-                        f"টাস্ক: {platform} ({reward:.2f}৳)
-"
-                        f"ইউজারনেম: `{acc_user}`
-"
-                        f"পাসওয়ার্ড: `{acc_pass}`
-
-"
+                        f"📥 নতুন অ্যাকাউন্ট সাবমিশন (#{sub_id})\n"
+                        f"ইউজার: `{user.id}` (@{user.username or 'N/A'})\n"
+                        f"টাস্ক: {platform} ({reward:.2f}৳)\n"
+                        f"ইউজারনেম: `{acc_user}`\n"
+                        f"পাসওয়ার্ড: `{acc_pass}`\n\n"
                         f"`/approve_acc {sub_id}` | `/reject_acc {sub_id}`"
                     ),
                     parse_mode="Markdown",
@@ -1275,11 +1200,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         context.user_data.clear()
         await update.message.reply_text(
-            f"⏳ অ্যাডমিন প্যানেলে এটি পাঠানো হয়েছে! (#{wd_id})
-"
-            f"মেথড: {method}
-নম্বর: `{number}`
-পরিমাণ: {amount:.2f} টাকা",
+            f"⏳ অ্যাডমিন প্যানেলে এটি পাঠানো হয়েছে! (#{wd_id})\n"
+            f"মেথড: {method}\nনম্বর: `{number}`\nপরিমাণ: {amount:.2f} টাকা",
             parse_mode="Markdown",
             reply_markup=main_keyboard(user.id),
         )
@@ -1288,15 +1210,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await context.bot.send_message(
                     chat_id=admin_id,
                     text=(
-                        f"💳 নতুন উত্তোলন রিকোয়েস্ট (#{wd_id})
-"
-                        f"ইউজার: `{user.id}` (@{user.username or 'N/A'})
-"
-                        f"মেথড: {method}
-নম্বর: `{number}`
-পরিমাণ: {amount:.2f} টাকা
-
-"
+                        f"💳 নতুন উত্তোলন রিকোয়েস্ট (#{wd_id})\n"
+                        f"ইউজার: `{user.id}` (@{user.username or 'N/A'})\n"
+                        f"মেথড: {method}\nনম্বর: `{number}`\nপরিমাণ: {amount:.2f} টাকা\n\n"
                         f"`/approve_wd {wd_id}` | `/reject_wd {wd_id}`"
                     ),
                     parse_mode="Markdown",
@@ -1339,9 +1255,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data["st_rate_usd"] = rate_usd
             context.user_data["state"] = "admin_add_subtask_mode"
             await update.message.reply_text(
-                "⚙️ টাস্ক টাইপ লিখুন:
-`1` = বট থেকে অটো ইউজারনেম/পাসওয়ার্ড + 2FA Set + Cookies
-`2` = ইউজার নিজে ইউজারনেম/পাসওয়ার্ড দেবে",
+                "⚙️ টাস্ক টাইপ লিখুন:\n"
+                "`1` = বট থেকে অটো ইউজারনেম/পাসওয়ার্ড + 2FA Set + Cookies\n"
+                "`2` = ইউজার নিজে ইউজারনেম/পাসওয়ার্ড দেবে",
                 parse_mode="Markdown",
             )
             return
@@ -1368,13 +1284,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             context.user_data.clear()
             await update.message.reply_text(
-                f"✅ **নতুন সাব-টাস্ক যোগ হয়েছে!**
-"
-                f"ID: `#{tid}`
-ক্যাটাগরি: {plat}
-নাম: {title}
-রেট: {rbdt:.2f} ৳ (${rusd:.3f})
-মোড: `{mode}`",
+                f"✅ **নতুন সাব-টাস্ক যোগ হয়েছে!**\n"
+                f"ID: `#{tid}`\nক্যাটাগরি: {plat}\nনাম: {title}\nরেট: {rbdt:.2f} ৳ (${rusd:.3f})\nমোড: `{mode}`",
                 parse_mode="Markdown",
                 reply_markup=admin_keyboard(),
             )
@@ -1434,13 +1345,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             context.user_data.clear()
             await update.message.reply_text(
-                f"✅ **প্রোডাক্ট সফলভাবে যোগ হয়েছে!**
-"
-                f"ID: `#{pid}`
-নাম: {pname}
-দাম: {pprice:.2f} টাকা
-স্টক: {pstock} টি
-বিবরণ: {desc or 'নেই'}",
+                f"✅ **প্রোডাক্ট সফলভাবে যোগ হয়েছে!**\n"
+                f"ID: `#{pid}`\nনাম: {pname}\nদাম: {pprice:.2f} টাকা\nস্টক: {pstock} টি\nবিবরণ: {desc or 'নেই'}",
                 parse_mode="Markdown",
                 reply_markup=admin_keyboard(),
             )
@@ -1523,10 +1429,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             platform_bn = {"Twitter": "টুইটার কাজ", "Gmail": "জিমেইল কাজ", "Instagram": "ইনস্টাগ্রাম কাজ"}.get(plat, f"{plat} কাজ")
             icon = {"Twitter": "𝕏", "Gmail": "📧", "Instagram": "📸"}.get(plat, "🔹")
             await update.message.reply_text(
-                f"{icon} **{platform_bn}**
-"
-                f"━━━━━━━━━━━━━━━━━━━━
-"
+                f"{icon} **{platform_bn}**\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
                 f"🟩 **নিচের কাজটি সিলেক্ট করুন** ⬇️",
                 parse_mode="Markdown",
                 reply_markup=subtask_keyboard(plat, user.id),
@@ -1552,21 +1456,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
                 icon = {"Twitter": "𝕏", "Gmail": "📧", "Instagram": "📸"}.get(plat, "🔹")
                 await update.message.reply_text(
-                    f"{icon} **{title} কাজ**
-"
-                    f"━━━━━━━━━━━━━━━━━━━━
-
-"
-                    f"👤 **Username:** `{gen_user}`
-"
-                    f"🛡 **Password:** `{gen_pass}`
-
-"
-                    f"━━━━━━━━━━━━━━━━━━━━
-"
-                    f"✅ **উপরের ইউজারনেম ও পাসওয়ার্ড দিয়ে {plat} অ্যাকাউন্ট খুলুন, তারপর 2FA (Authenticator অ্যাপ) চালু করুন।**
-
-"
+                    f"{icon} **{title} কাজ**\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n\n"
+                    f"👤 **Username:** `{gen_user}`\n"
+                    f"🛡 **Password:** `{gen_pass}`\n\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"✅ **উপরের ইউজারনেম ও পাসওয়ার্ড দিয়ে {plat} অ্যাকাউন্ট খুলুন, তারপর 2FA (Authenticator অ্যাপ) চালু করুন।**\n\n"
                     f"🟩 **এরপর নিচের 2FA Set বাটনে ক্লিক করুন** 🔻",
                     parse_mode="Markdown",
                     reply_markup=two_fa_set_keyboard(user.id),
@@ -1574,8 +1469,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 context.user_data["state"] = "awaiting_normal_username"
                 await update.message.reply_text(
-                    f"আপনি *{title}* ({rate_bdt:.2f} ৳) সিলেক্ট করেছেন।
-অ্যাকাউন্টের **Username / Email** লিখুন:",
+                    f"আপনি *{title}* ({rate_bdt:.2f} ৳) সিলেক্ট করেছেন।\nঅ্যাকাউন্টের **Username / Email** লিখুন:",
                     parse_mode="Markdown",
                 )
             return
@@ -1589,17 +1483,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 reply_markup=main_keyboard(user.id),
             )
             return
-        msg = "🛒 **উপলব্ধ প্রক্সি ও প্রোডাক্ট তালিকা:**
-
-"
+        msg = "🛒 **উপলব্ধ প্রক্সি ও প্রোডাক্ট তালিকা:**\n\n"
         for pid, name, price, desc, stock in products:
-            msg += f"• **#{pid} {name}** — *{price:.2f}৳* (স্টক: {stock})
-"
+            msg += f"• **#{pid} {name}** — *{price:.2f}৳* (স্টক: {stock})\n"
             if desc:
-                msg += f"  _{desc}_
-"
-        msg += "
-কিনতে নিচের বাটনে ক্লিক করুন:"
+                msg += f"  _{desc}_\n"
+        msg += "\nকিনতে নিচের বাটনে ক্লিক করুন:"
         await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=products_keyboard(user.id))
         return
 
@@ -1626,9 +1515,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if ubal < pprice:
             conn.close()
             await update.message.reply_text(
-                f"❌ পর্যাপ্ত ব্যালেন্স নেই!
-প্রোডাক্টের দাম: *{pprice:.2f}৳*
-আপনার ব্যালেন্স: *{ubal:.2f}৳*",
+                f"❌ পর্যাপ্ত ব্যালেন্স নেই!\nপ্রোডাক্টের দাম: *{pprice:.2f}৳*\nআপনার ব্যালেন্স: *{ubal:.2f}৳*",
                 parse_mode="Markdown",
                 reply_markup=main_keyboard(user.id),
             )
@@ -1649,12 +1536,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         conn.close()
 
         await update.message.reply_text(
-            f"✅ **অর্ডার সফল হয়েছে!**
-অর্ডার ID: `#{oid}`
-প্রোডাক্ট: {pname}
-কাটা হয়েছে: {pprice:.2f}৳
-
-এডমিন দ্রুত ডেলিভারি করে দেবেন।",
+            f"✅ **অর্ডার সফল হয়েছে!**\nঅর্ডার ID: `#{oid}`\nপ্রোডাক্ট: {pname}\nকাটা হয়েছে: {pprice:.2f}৳\n\nএডমিন দ্রুত ডেলিভারি করে দেবেন।",
             parse_mode="Markdown",
             reply_markup=main_keyboard(user.id),
         )
@@ -1663,16 +1545,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await context.bot.send_message(
                     chat_id=admin_id,
                     text=(
-                        f"🛍 **নতুন প্রোডাক্ট অর্ডার (#{oid})**
-"
-                        f"ইউজার: `{user.id}` (@{user.username or 'N/A'})
-"
-                        f"প্রোডাক্ট: {pname} (`#{pid}`)
-মূল্য: {pprice:.2f}৳
-
-"
-                        f"ডেলিভার করতে: `/deliver {oid} তথ্য`
-বাতিল/রিফান্ড: `/cancel_order {oid}`"
+                        f"🛍 **নতুন প্রোডাক্ট অর্ডার (#{oid})**\n"
+                        f"ইউজার: `{user.id}` (@{user.username or 'N/A'})\n"
+                        f"প্রোডাক্ট: {pname} (`#{pid}`)\nমূল্য: {pprice:.2f}৳\n\n"
+                        f"ডেলিভার করতে: `/deliver {oid} তথ্য`\nবাতিল/রিফান্ড: `/cancel_order {oid}`"
                     ),
                     parse_mode="Markdown",
                 )
@@ -1689,8 +1565,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         bal = float(row[0]) if row else 0.0
         ref_cnt = int(row[1]) if row else 0
         await update.message.reply_text(
-            f"💰 ব্যালেন্স: *{bal:.2f} টাকা*
-👥 রেফারেল: *{ref_cnt} জন*",
+            f"💰 ব্যালেন্স: *{bal:.2f} টাকা*\n👥 রেফারেল: *{ref_cnt} জন*",
             parse_mode="Markdown",
             reply_markup=main_keyboard(user.id),
         )
@@ -1716,17 +1591,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ref_link = f"https://t.me/{bot_username}?start={user.id}"
         bonus = get_refer_bonus()
         lock_msg = (
-            "
-🔒 রেফার বোনাস আনলক করতে ইউজারের ১টি অ্যাকাউন্ট Approve হতে হবে।"
+            "\n🔒 রেফার বোনাস আনলক করতে ইউজারের ১টি অ্যাকাউন্ট Approve হতে হবে।"
             if is_refer_lock_enabled()
-            else "
-✅ রেফারের সাথে সাথেই বোনাস যোগ হবে।"
+            else "\n✅ রেফারের সাথে সাথেই বোনাস যোগ হবে।"
         )
         await update.message.reply_text(
-            f"👥 আপনার রেফারেল লিংক:
-`{ref_link}`
-
-প্রতি রেফারে *{bonus:.2f} টাকা*।{lock_msg}",
+            f"👥 আপনার রেফারেল লিংক:\n`{ref_link}`\n\nপ্রতি রেফারে *{bonus:.2f} টাকা*।{lock_msg}",
             parse_mode="Markdown",
             reply_markup=main_keyboard(user.id),
         )
@@ -1734,12 +1604,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if text in ["🆕 আমি নতুন", "🆕 I am New"]:
         await update.message.reply_text(
-            "🆕 **নতুনদের গাইড:**
-1. 📋 কাজ থেকে Twitter / Gmail / Instagram সিলেক্ট করুন।
-2. বট থেকে দেওয়া Username ও Password দিয়ে অ্যাকাউন্ট খুলে 2FA চালু করুন।
-3. 🔐 2FA Set বাটনে 2FA Key বসালে 2FA কোড জেনারেট হবে।
-4. এরপর 🍪 একাউন্ট কুকিজ বসান বাটনে কুকিজ দিয়ে ✅ সাবমিট করুন।
-5. 💼 উত্তোলন থেকে বিকাশ/নগদে টাকা নিন।",
+            "🆕 **নতুনদের গাইড:**\n"
+            "1. 📋 কাজ থেকে Twitter / Gmail / Instagram সিলেক্ট করুন।\n"
+            "2. বট থেকে দেওয়া Username ও Password দিয়ে অ্যাকাউন্ট খুলে 2FA চালু করুন।\n"
+            "3. 🔐 2FA Set বাটনে 2FA Key বসালে 2FA কোড জেনারেট হবে।\n"
+            "4. এরপর 🍪 একাউন্ট কুকিজ বসান বাটনে কুকিজ দিয়ে ✅ সাবমিট করুন।\n"
+            "5. 💼 উত্তোলন থেকে বিকাশ/নগদে টাকা নিন।",
             parse_mode="Markdown",
             reply_markup=main_keyboard(user.id),
         )
@@ -1775,13 +1645,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if not tasks:
                 await update.message.reply_text("কোনো সাব-টাস্ক নেই।", reply_markup=admin_keyboard())
                 return
-            msg = "📋 **সব সাব-টাস্ক:**
-
-"
+            msg = "📋 **সব সাব-টাস্ক:**\n\n"
             for tid, plat, title, rbdt, rusd, mode, _ in tasks:
-                msg += f"• `#{tid}` [{plat}] {title} — {rbdt:.2f}৳ (${rusd:.3f}) | `{mode}`
-  মুছতে: `/del_task {tid}`
-"
+                msg += f"• `#{tid}` [{plat}] {title} — {rbdt:.2f}৳ (${rusd:.3f}) | `{mode}`\n  মুছতে: `/del_task {tid}`\n"
             await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=admin_keyboard())
             return
 
@@ -1795,13 +1661,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if not prods:
                 await update.message.reply_text("কোনো প্রোডাক্ট যোগ করা হয়নি।", reply_markup=admin_keyboard())
                 return
-            msg = "📦 **সব প্রোডাক্ট:**
-
-"
+            msg = "📦 **সব প্রোডাক্ট:**\n\n"
             for pid, name, price, desc, stock in prods:
-                msg += f"• `#{pid}` {name} | {price:.2f}৳ | স্টক: {stock}
-  মুছতে: `/del_prod {pid}`
-"
+                msg += f"• `#{pid}` {name} | {price:.2f}৳ | স্টক: {stock}\n  মুছতে: `/del_prod {pid}`\n"
             await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=admin_keyboard())
             return
 
@@ -1815,20 +1677,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if not rows:
                 await update.message.reply_text("কোনো পেন্ডিং অর্ডার নেই।", reply_markup=admin_keyboard())
                 return
-            msg = "🛍 **পেন্ডিং অর্ডারসমূহ:**
-
-"
+            msg = "🛍 **পেন্ডিং অর্ডারসমূহ:**\n\n"
             for r in rows:
-                msg += f"#{r[0]} | User `{r[1]}` | {r[2]} ({r[3]:.2f}৳)
-  `/deliver {r[0]} তথ্য` | `/cancel_order {r[0]}`
-"
+                msg += f"#{r[0]} | User `{r[1]}` | {r[2]} ({r[3]:.2f}৳)\n  `/deliver {r[0]} তথ্য` | `/cancel_order {r[0]}`\n"
             await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=admin_keyboard())
             return
 
         if text == "⚙️ রেফার বোনাস সেট":
             context.user_data["state"] = "admin_set_bonus"
-            await update.message.reply_text(f"বর্তমান বোনাস: *{get_refer_bonus():.2f} টাকা*
-নতুন বোনাস লিখুন:", parse_mode="Markdown")
+            await update.message.reply_text(f"বর্তমান বোনাস: *{get_refer_bonus():.2f} টাকা*\nনতুন বোনাস লিখুন:", parse_mode="Markdown")
             return
 
         if text in ["🔓 রেফার লক: চালু", "🔒 রেফার লক: বন্ধ"]:
@@ -1867,13 +1724,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if not rows:
                 await update.message.reply_text("কোনো পেন্ডিং অ্যাকাউন্ট নেই।", reply_markup=admin_keyboard())
                 return
-            msg = "
-".join(
-                [
-                    f"#{r[0]} | {r[2]} | `{r[1]}` | `{r[3]}` | 2FA: `{r[4] or 'N/A'}` | Cook: {'✅' if r[5] else '❌'} (`/view_acc {r[0]}`)"
-                    for r in rows
-                ]
-            )
+            lines = []
+            for r in rows:
+                cook_icon = "✅" if r[5] else "❌"
+                lines.append(
+                    f"#{r[0]} | {r[2]} | `{r[1]}` | `{r[3]}` | 2FA: `{r[4] or 'N/A'}` | Cook: {cook_icon} (`/view_acc {r[0]}`)"
+                )
+            msg = "\n".join(lines)
             await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=admin_keyboard())
             return
 
@@ -1887,8 +1744,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if not rows:
                 await update.message.reply_text("কোনো পেন্ডিং উইথড্র নেই।", reply_markup=admin_keyboard())
                 return
-            msg = "
-".join([f"#{r[0]} | `{r[1]}` | {r[2]} | `{r[3]}` | {r[4]:.2f} টাকা" for r in rows])
+            msg = "\n".join([f"#{r[0]} | `{r[1]}` | {r[2]} | `{r[3]}` | {r[4]:.2f} টাকা" for r in rows])
             await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=admin_keyboard())
             return
 
