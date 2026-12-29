@@ -658,9 +658,18 @@ def run_review(chat_id, p, action, rows):
 
 def norm_support(t):
     t = (t or "").strip()
-    if t.startswith("@"): return "https://t.me/" + t[1:]
-    if t.startswith(("t.me/", "telegram.me/")): return "https://" + t
-    return t if re.match(r"https?://\S+$", t) else None
+    if not t:
+        return None
+    if t.startswith("@"):
+        u = t[1:].strip()
+        return f"https://t.me/{u}" if re.fullmatch(r"[A-Za-z0-9_]{3,64}", u) else None
+    if t.startswith(("t.me/", "telegram.me/")):
+        return "https://" + t
+    if re.match(r"https?://\S+$", t):
+        return t
+    if re.fullmatch(r"[A-Za-z0-9_]{3,64}", t):
+        return f"https://t.me/{t}"
+    return None
 
 def norm_channel(t):
     m = re.fullmatch(r"(?:https?://)?(?:t\.me/|telegram\.me/)?@?([A-Za-z][A-Za-z0-9_]{3,31})/?", (t or "").strip())
@@ -1044,8 +1053,10 @@ def _handle_message(msg):
         if kind == "sp":
             url = norm_support(text)
             if not url:
-                send_message(chat_id, "❌ সঠিক লিংক বা @username দিন! যেমন: <code>@MySupport</code> বা <code>https://t.me/MySupport</code>", reply_markup=getCancelMenu()); return
-            admin_settings.setdefault(key, []).append({"name": f"Support {len(support_items()) + 1}", "v": url})
+                send_message(chat_id, "❌ সঠিক লিংক বা ইউজারনেম দিন! যেমন: <code>@MySupport</code>, <code>MySupport</code> বা <code>https://t.me/MySupport</code>", reply_markup=getCancelMenu()); return
+            items = support_items()
+            items.append({"name": f"Support {len(items) + 1}", "v": url})
+            admin_settings[key] = items
         else:
             ch = norm_channel(text)
             if not ch:
