@@ -145,6 +145,7 @@ def init_db():
         )
     """)
 
+    # পুরনো DB থাকলে নতুন কলাম সেফলি যোগ করা
     for alter_sql in [
         "ALTER TABLE account_submissions ADD COLUMN task_type TEXT DEFAULT 'normal'",
         "ALTER TABLE account_submissions ADD COLUMN two_fa_key TEXT DEFAULT ''",
@@ -166,6 +167,7 @@ def init_db():
     for method in ["বিকাশ", "নগদ"]:
         cur.execute("INSERT OR IGNORE INTO payment_methods (name) VALUES (?)", (method,))
 
+    # ডিফল্ট সাব-টাস্ক সিড
     cur.execute("SELECT COUNT(*) FROM sub_tasks")
     if cur.fetchone()[0] == 0:
         default_subtasks = [
@@ -186,6 +188,7 @@ def init_db():
 
 
 def generate_random_username(platform: str) -> str:
+    """বট থেকে অটো ইউজারনেম জেনারেট করবে (যেমন: jamesceie70)।"""
     first_parts = [
         "james", "alex", "david", "nurmomin", "lucas", "noah",
         "liam", "ethan", "mason", "logan", "ryan", "aris", "farhan",
@@ -196,14 +199,11 @@ def generate_random_username(platform: str) -> str:
 
 
 def generate_random_password() -> str:
+    """বট থেকে অটো শক্তিশালী পাসওয়ার্ড জেনারেট করবে (যেমন: Nurmomin@29)।"""
     words = ["Nurmomin", "Future", "Master", "Secure", "Hunter", "Alpha", "Tiger", "Power"]
     symbols = ["@", "#", "$", "&"]
     num = random.randint(10, 99)
     return f"{random.choice(words)}{random.choice(symbols)}{num}"
-
-
-def generate_6digit_2fa_code() -> str:
-    return "".join(random.choices(string.digits, k=6))
 
 
 def generate_totp_code(secret: str, period: int = 30, digits: int = 6) -> str:
@@ -220,6 +220,11 @@ def generate_totp_code(secret: str, period: int = 30, digits: int = 6) -> str:
         return str(val).zfill(digits)
     except Exception:
         return generate_6digit_2fa_code()
+
+
+def generate_6digit_2fa_code() -> str:
+    """৬ সংখ্যার 2FA ভেরিফিকেশন কোড জেনারেট করবে।"""
+    return "".join(random.choices(string.digits, k=6))
 
 
 def get_setting(key: str, default: str) -> str:
@@ -344,6 +349,7 @@ def styled_btn(text: str, style: str | None = None) -> KeyboardButton:
 
 
 async def try_release_refer_bonus(user_id: int, context: ContextTypes.DEFAULT_TYPE):
+    """ইউজারের অ্যাকাউন্ট Approve/Verify হলে লক করা রেফার বোনাস রিলিজ করবে।"""
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
     cur.execute("SELECT referred_by, refer_bonus_paid FROM users WHERE user_id = ?", (user_id,))
@@ -446,6 +452,7 @@ def subtask_keyboard(platform: str, user_id: int) -> ReplyKeyboardMarkup:
 
 
 def two_fa_set_keyboard(user_id: int) -> ReplyKeyboardMarkup:
+    """ধাপ ১: 2FA Set, কিভাবে কাজ করব, ফিরে যান বাটন।"""
     lang = get_user_lang(user_id)
     if lang == "en":
         rows = [
@@ -458,6 +465,26 @@ def two_fa_set_keyboard(user_id: int) -> ReplyKeyboardMarkup:
             [styled_btn("🔐 2FA Set", "success")],
             [styled_btn("▶️ কিভাবে কাজ করব", "primary")],
             [styled_btn("⬅️ ফিরে যান", "danger")],
+        ]
+    return ReplyKeyboardMarkup(rows, resize_keyboard=True)
+
+
+def after_2fa_code_keyboard(user_id: int) -> ReplyKeyboardMarkup:
+    """ধাপ ২: 2FA কোড জেনারেট হওয়ার পর কুকিজ সেট ও সাবমিট বাটন।"""
+    lang = get_user_lang(user_id)
+    if lang == "en":
+        rows = [
+            [styled_btn("🍪 Set Account Cookies", "primary")],
+            [styled_btn("✅ Submit Account", "success")],
+            [styled_btn("🔄 Regenerate Code", "primary")],
+            [styled_btn("❌ Cancel", "danger")],
+        ]
+    else:
+        rows = [
+            [styled_btn("🍪 একাউন্ট কুকিজ বসান", "primary")],
+            [styled_btn("✅ সাবমিট করুন", "success")],
+            [styled_btn("🔄 নতুন কোড জেনারেট", "primary")],
+            [styled_btn("❌ বাতিল", "danger")],
         ]
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
@@ -503,7 +530,9 @@ def admin_keyboard() -> ReplyKeyboardMarkup:
 # ৪. Menu Button ও /start সেটআপ
 # ==========================================
 async def post_init(application: Application):
-    commands = [BotCommand("start", "বট শুরু করুন ও প্রধান মেনু দেখুন")]
+    commands = [
+        BotCommand("start", "বট শুরু করুন ও প্রধান মেনু দেখুন"),
+    ]
     await application.bot.set_my_commands(commands)
     await application.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
 
@@ -579,11 +608,6 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pass
 
     lang = get_user_lang(user.id)
-    channel_url = get_setting("channel_url", "https://t.me/AdminSupport")
-    channel_markup = InlineKeyboardMarkup([
-        [InlineKeyboardButton("📢 অফিসিয়াল চ্যানেল" if lang != "en" else "📢 Official Channel", url=channel_url)]
-    ])
-
     if lang == "en":
         welcome_text = (
             f"🏢 Welcome to the Main Menu, {user.first_name}! 👋\n\n"
@@ -597,13 +621,16 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "এখানে কাজ সম্পন্ন করে, প্রক্সি কিনে এবং রেফার করে আয় করতে পারবেন।\n"
             f"বর্তমান রেফার বোনাস: *{bonus_amount:.2f} টাকা* প্রতি রেফারে।"
         )
-
+    channel_url = get_setting("channel_url", "https://t.me/AdminSupport")
+    channel_markup = InlineKeyboardMarkup([
+        [InlineKeyboardButton("📢 অফিসিয়াল চ্যানেল" if lang != "en" else "📢 Official Channel", url=channel_url)]
+    ])
     await update.message.reply_text(welcome_text, parse_mode="Markdown", reply_markup=channel_markup)
     await update.message.reply_text("🏢 **প্রধান মেনু:**", parse_mode="Markdown", reply_markup=main_keyboard(user.id))
 
 
 # ==========================================
-# ৫. এডমিন কমান্ডসমূহ
+# ৫. এডমিন কমান্ডসমূহ (Approve / Reject / View Cookies / Deliver)
 # ==========================================
 async def approve_acc_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
@@ -624,6 +651,7 @@ async def reject_acc_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def view_acc_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """সাবমিশনের সম্পূর্ণ তথ্য ও কুকিজ দেখার কমান্ড: /view_acc ID"""
     if not is_admin(update.effective_user.id):
         return
     if not context.args:
@@ -858,7 +886,10 @@ async def deliver_order_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         await context.bot.send_message(
             chat_id=uid,
-            text=f"🎉 আপনার অর্ডার **#{oid}** ({pname}) ডেলিভার হয়েছে!\n\n📦 ডেলিভারি তথ্য:\n`{delivery_data}`",
+            text=(
+                f"🎉 আপনার অর্ডার **#{oid}** ({pname}) ডেলিভার হয়েছে!\n\n"
+                f"📦 ডেলিভারি তথ্য:\n`{delivery_data}`"
+            ),
             parse_mode="Markdown",
         )
     except Exception:
@@ -904,6 +935,102 @@ async def cancel_order_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pass
 
 
+async def edit_task_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """সাব-টাস্কের রেট এডিট: /edit_task ID BDT_RATE USD_RATE"""
+    if not is_admin(update.effective_user.id):
+        return
+    if len(context.args) < 2:
+        await update.message.reply_text(
+            "ব্যবহার: `/edit_task ID নতুন_রেট_BDT [নতুন_রেট_USD]`\nউদাহরণ: `/edit_task 1 6.50 0.050`",
+            parse_mode="Markdown",
+        )
+        return
+    try:
+        tid = int(context.args[0])
+        rate_bdt = float(context.args[1])
+        rate_usd = float(context.args[2]) if len(context.args) >= 3 else 0.0
+    except ValueError:
+        await update.message.reply_text("❌ সঠিক সংখ্যা দিন।")
+        return
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+    cur.execute(
+        "UPDATE sub_tasks SET rate_bdt = ?, rate_usd = ? WHERE id = ?",
+        (rate_bdt, rate_usd, tid),
+    )
+    updated = cur.rowcount
+    conn.commit()
+    conn.close()
+    await update.message.reply_text(
+        f"✅ সাব-টাস্ক `#{tid}` আপডেট হয়েছে: *{rate_bdt:.2f}৳* (`${rate_usd:.3f}`)"
+        if updated else f"❌ সাব-টাস্ক #{tid} পাওয়া যায়নি।",
+        parse_mode="Markdown",
+        reply_markup=admin_keyboard(),
+    )
+
+
+async def edit_prod_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """প্রোডাক্টের দাম ও স্টক এডিট: /edit_prod ID PRICE STOCK"""
+    if not is_admin(update.effective_user.id):
+        return
+    if len(context.args) < 3:
+        await update.message.reply_text(
+            "ব্যবহার: `/edit_prod ID নতুন_দাম নতুন_স্টক`\nউদাহরণ: `/edit_prod 1 120 15`",
+            parse_mode="Markdown",
+        )
+        return
+    try:
+        pid = int(context.args[0])
+        price = float(context.args[1])
+        stock = int(context.args[2])
+    except ValueError:
+        await update.message.reply_text("❌ সঠিক সংখ্যা দিন।")
+        return
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+    cur.execute(
+        "UPDATE products SET price = ?, stock = ? WHERE id = ?",
+        (price, stock, pid),
+    )
+    updated = cur.rowcount
+    conn.commit()
+    conn.close()
+    await update.message.reply_text(
+        f"✅ প্রোডাক্ট `#{pid}` আপডেট হয়েছে: দাম *{price:.2f}৳*, স্টক *{stock} টি*"
+        if updated else f"❌ প্রোডাক্ট #{pid} পাওয়া যায়নি।",
+        parse_mode="Markdown",
+        reply_markup=admin_keyboard(),
+    )
+
+
+async def set_channel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """অফিসিয়াল চ্যানেল লিংক আপডেট: /set_channel URL"""
+    if not is_admin(update.effective_user.id):
+        return
+    if not context.args:
+        await update.message.reply_text("ব্যবহার: `/set_channel https://t.me/YourChannel`", parse_mode="Markdown")
+        return
+    set_setting("channel_url", context.args[0].strip())
+    await update.message.reply_text(
+        f"✅ অফিসিয়াল চ্যানেল লিংক আপডেট হয়েছে: {context.args[0].strip()}",
+        reply_markup=admin_keyboard(),
+    )
+
+
+async def set_support_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """সাপোর্ট কন্টাক্ট আপডেট: /set_support @Username"""
+    if not is_admin(update.effective_user.id):
+        return
+    if not context.args:
+        await update.message.reply_text("ব্যবহার: `/set_support @YourSupport`", parse_mode="Markdown")
+        return
+    set_setting("support_contact", context.args[0].strip())
+    await update.message.reply_text(
+        f"✅ সাপোর্ট কন্টাক্ট আপডেট হয়েছে: {context.args[0].strip()}",
+        reply_markup=admin_keyboard(),
+    )
+
+
 async def copy_2fa_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     if not query:
@@ -925,9 +1052,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
     state = context.user_data.get("state")
 
+    # বাতিল / ফিরে যান বাটন
     if text in ["❌ বাতিল", "❌ Cancel"]:
         context.user_data.clear()
-        await update.message.reply_text("🏢 আপনাকে প্রধান মেনুতে ফিরিয়ে আনা হয়েছে!", reply_markup=main_keyboard(user.id))
+        await update.message.reply_text(
+            "🏢 আপনাকে প্রধান মেনুতে ফিরিয়ে আনা হয়েছে!",
+            reply_markup=main_keyboard(user.id),
+        )
         return
 
     if text in ["⬅️ ফিরে যান", "⬅️ Go Back", "⬅️ Back"]:
@@ -939,16 +1070,20 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ---------- ১) 2FA Set -> কোড ও কপি বাটন -> কুকিজ -> সাবমিট ----------
+    # ---------- ১) 2FA Set -> কোড জেনারেট -> একাউন্ট কুকিজ -> সাবমিট ফ্লো ----------
     if text in ["🔐 2FA Set", "2FA Set"]:
         if state not in ["awaiting_2fa_set_click", "awaiting_2fa_submit"]:
             await update.message.reply_text("⚠️ আগে 📋 কাজ থেকে একটি টাস্ক সিলেক্ট করুন।", reply_markup=main_keyboard(user.id))
             return
         context.user_data["state"] = "awaiting_2fa_key_input"
         await update.message.reply_text(
-            "☑️ **2FA Key টি দিন:** ⤵️\n_(যেমন: `7GBTPTDE6WEC65YH`)_",
+            "☑️ **2FA Key টি দিন:** ⤵️\n"
+            "_(যেমন: `JBSWY3DPEHPK3PXP`)_",
             parse_mode="Markdown",
-            reply_markup=ReplyKeyboardMarkup([[styled_btn("❌ বাতিল", "danger")]], resize_keyboard=True),
+            reply_markup=ReplyKeyboardMarkup(
+                [[styled_btn("⬅️ ফিরে যান", "danger")]],
+                resize_keyboard=True,
+            ),
         )
         return
 
@@ -975,10 +1110,31 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             f"☑️ **নিচে আপনার {platform_name} অ্যাকাউন্টের কুকিজ পেস্ট করুন** ⤵️",
             parse_mode="Markdown",
-            reply_markup=ReplyKeyboardMarkup([[styled_btn("❌ বাতিল", "danger")]], resize_keyboard=True),
+            reply_markup=ReplyKeyboardMarkup(
+                [[styled_btn("❌ বাতিল", "danger")]],
+                resize_keyboard=True,
+            ),
         )
         return
 
+    # একাউন্ট কুকিজ অপশন বাটন
+    if text in ["🍪 একাউন্ট কুকিজ বসান", "🍪 Set Account Cookies"]:
+        if state != "awaiting_2fa_submit":
+            await update.message.reply_text("⚠️ আগে 2FA Key সেট করুন।")
+            return
+        context.user_data["state"] = "awaiting_cookies_input"
+        await update.message.reply_text(
+            "🍪 **একাউন্টের Cookies (কুকিজ) পেস্ট করুন:**\n"
+            "_(Cookie-Editor থেকে কপি করা JSON বা কুকি টেক্সট এখানে পাঠান)_",
+            parse_mode="Markdown",
+            reply_markup=ReplyKeyboardMarkup(
+                [[styled_btn("⬅️ ফিরে যান", "danger")]],
+                resize_keyboard=True,
+            ),
+        )
+        return
+
+    # ইউজার কুকিজ পেস্ট করলে সেভ করে সাবমিট বাটন দেখানো
     if state == "awaiting_cookies_input":
         if len(text) < 5:
             await update.message.reply_text("❌ সঠিক একাউন্ট কুকিজ দিন।")
@@ -1018,7 +1174,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"🔢 2FA Code: `{two_fa_code}`\n"
             f"🍪 Cookies: ✅ যুক্ত হয়েছে\n"
             f"💰 সম্ভাব্য আয়: *{reward:.2f} ৳*\n\n"
-            f"⚠️ গুরুত্বপূর্ণ: রিপোর্ট আসার আগে অ্যাকাউন্টের পাসওয়ার্ড / 2FA পরিবর্তন করবেন না।",
+            f"⚠️ *গুরুত্বপূর্ণ:* রিপোর্ট আসার আগে অ্যাকাউন্টের পাসওয়ার্ড / 2FA পরিবর্তন করবেন না।",
             parse_mode="Markdown",
             reply_markup=main_keyboard(user.id),
         )
@@ -1029,7 +1185,86 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await context.bot.send_message(
                     chat_id=admin_id,
                     text=(
-                        f"📥 নতুন 2FA+Cookies সাবমিশন (#{sub_id})\n"
+                        f"📥 **নতুন 2FA+Cookies সাবমিশন (#{sub_id})**\n"
+                        f"━━━━━━━━━━━━━━━━━━━━\n"
+                        f"ইউজার: `{user.id}` (@{user.username or 'N/A'})\n"
+                        f"টাস্ক: {platform} ({reward:.2f}৳)\n"
+                        f"Username: `{acc_user}`\n"
+                        f"Password: `{acc_pass}`\n"
+                        f"2FA Key: `{two_fa_key}`\n"
+                        f"2FA Code: `{two_fa_code}`\n"
+                        f"Cookies: `{cook_preview}`\n\n"
+                        f"সম্পূর্ণ দেখতে: `/view_acc {sub_id}`\n"
+                        f"`/approve_acc {sub_id}` | `/reject_acc {sub_id}`"
+                    ),
+                    parse_mode="Markdown",
+                )
+            except Exception:
+                pass
+        return
+
+    if text in ["🔄 নতুন কোড জেনারেট", "🔄 Regenerate Code"]:
+        if state == "awaiting_2fa_submit" and context.user_data.get("two_fa_key"):
+            new_code = generate_6digit_2fa_code()
+            context.user_data["two_fa_code"] = new_code
+            await update.message.reply_text(
+                f"🔄 **নতুন 2FA কোড জেনারেট হয়েছে:** `{new_code}`\n"
+                f"কুকিজ বসাতে বা সাবমিট করতে নিচের বাটন ব্যবহার করুন 🔻",
+                parse_mode="Markdown",
+                reply_markup=after_2fa_code_keyboard(user.id),
+            )
+            return
+
+    if text in ["✅ সাবমিট করুন", "✅ Submit Account"]:
+        if state != "awaiting_2fa_submit":
+            await update.message.reply_text("⚠️ সাবমিট করার মতো কোনো সক্রিয় কাজ নেই।", reply_markup=main_keyboard(user.id))
+            return
+
+        platform = context.user_data.get("task_title", "Twitter 2FA+Cook")
+        acc_user = context.user_data.get("gen_username", "")
+        acc_pass = context.user_data.get("gen_password", "")
+        two_fa_key = context.user_data.get("two_fa_key", "")
+        two_fa_code = context.user_data.get("two_fa_code", "")
+        cookies_data = context.user_data.get("cookies_data", "")
+        reward = float(context.user_data.get("task_rate_bdt", 0.0))
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        conn = sqlite3.connect(DB_PATH)
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO account_submissions
+            (user_id, platform, task_type, account_username, account_password, two_fa_key, two_fa_code, cookies_data, reward, status, created_at)
+            VALUES (?, ?, 'auto_2fa_cook', ?, ?, ?, ?, ?, ?, 'pending', ?)
+            """,
+            (user.id, platform, acc_user, acc_pass, two_fa_key, two_fa_code, cookies_data, reward, now),
+        )
+        sub_id = cur.lastrowid
+        conn.commit()
+        conn.close()
+
+        cook_label = "✅ যুক্ত হয়েছে" if cookies_data else "⚠️ দেওয়া হয়নি"
+        context.user_data.clear()
+        await update.message.reply_text(
+            f"✅ **সাবমিট সম্পন্ন হয়েছে!**\n\n"
+            f"🆔 সাবমিশন ID: `#{sub_id}`\n"
+            f"📌 কাজ: *{platform}*\n"
+            f"👤 Username: `{acc_user}`\n"
+            f"🔑 2FA Key: `{two_fa_key}`\n"
+            f"🍪 Cookies: {cook_label}\n"
+            f"💰 সম্ভাব্য আয়: *{reward:.2f} ৳*\n\n"
+            f"⏳ অ্যাডমিন প্যানেলে এটি পাঠানো হয়েছে! ভেরিফাই হলে ব্যালেন্স যোগ হবে।",
+            parse_mode="Markdown",
+            reply_markup=main_keyboard(user.id),
+        )
+
+        cook_preview = (cookies_data[:80] + "...") if len(cookies_data) > 80 else (cookies_data or "N/A")
+        for admin_id in ADMIN_IDS:
+            try:
+                await context.bot.send_message(
+                    chat_id=admin_id,
+                    text=(
+                        f"📥 **নতুন 2FA+Cookies সাবমিশন (#{sub_id})**\n"
                         f"ইউজার: `{user.id}` (@{user.username or 'N/A'})\n"
                         f"টাস্ক: {platform} ({reward:.2f}৳)\n"
                         f"Username: `{acc_user}`\n"
@@ -1050,15 +1285,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         tut_url = context.user_data.get("tutorial_link") or get_setting("tutorial_url", "https://t.me/AdminSupport")
         await update.message.reply_text(
             f"📖 **কিভাবে কাজ করবেন:**\n\n"
-            f"১. বট থেকে দেওয়া Username ও Password দিয়ে অ্যাকাউন্ট খুলুন।\n"
-            f"২. 2FA চালু করে 🔐 2FA Set বাটনে 2FA Key দিন।\n"
-            f"৩. কোড কপি করে অ্যাকাউন্টের কুকিজ পেস্ট করুন।\n\n"
-            f"🎥 গাইড: {tut_url}",
+            f"১. বট থেকে দেওয়া **Username** ও **Password** কপি করে অ্যাকাউন্ট খুলুন।\n"
+            f"২. অ্যাকাউন্টের Security সেটিংস থেকে **2FA (Authenticator App)** চালু করুন।\n"
+            f"৩. নিচের **🔐 2FA Set** বাটনে ক্লিক করে আপনার 2FA Secret Key দিন।\n"
+            f"৪. বট 2FA কোড জেনারেট করে দিলে **🍪 একাউন্ট কুকিজ বসান** বাটনে কুকিজ দিন এবং **✅ সাবমিট করুন** বাটনে চাপুন।\n\n"
+            f"🎥 ভিডিও টিউটোরিয়াল / গাইড: {tut_url}",
             parse_mode="Markdown",
         )
         return
 
-    # নরমাল সাবমিশন
+    # নরমাল (ম্যানুয়াল) অ্যাকাউন্ট সাবমিশন ফ্লো
     if state == "awaiting_normal_username":
         context.user_data["normal_username"] = text
         context.user_data["state"] = "awaiting_normal_password"
@@ -1092,9 +1328,25 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="Markdown",
             reply_markup=main_keyboard(user.id),
         )
+        for admin_id in ADMIN_IDS:
+            try:
+                await context.bot.send_message(
+                    chat_id=admin_id,
+                    text=(
+                        f"📥 নতুন অ্যাকাউন্ট সাবমিশন (#{sub_id})\n"
+                        f"ইউজার: `{user.id}` (@{user.username or 'N/A'})\n"
+                        f"টাস্ক: {platform} ({reward:.2f}৳)\n"
+                        f"ইউজারনেম: `{acc_user}`\n"
+                        f"পাসওয়ার্ড: `{acc_pass}`\n\n"
+                        f"`/approve_acc {sub_id}` | `/reject_acc {sub_id}`"
+                    ),
+                    parse_mode="Markdown",
+                )
+            except Exception:
+                pass
         return
 
-    # ---------- ২) উইথড্র ----------
+    # ---------- ২) উইথড্র স্টেটসমূহ ----------
     if state == "awaiting_withdraw_number":
         method = context.user_data.get("wd_method")
         context.user_data["wd_number"] = text
@@ -1145,6 +1397,20 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="Markdown",
             reply_markup=main_keyboard(user.id),
         )
+        for admin_id in ADMIN_IDS:
+            try:
+                await context.bot.send_message(
+                    chat_id=admin_id,
+                    text=(
+                        f"💳 নতুন উত্তোলন রিকোয়েস্ট (#{wd_id})\n"
+                        f"ইউজার: `{user.id}` (@{user.username or 'N/A'})\n"
+                        f"মেথড: {method}\nনম্বর: `{number}`\nপরিমাণ: {amount:.2f} টাকা\n\n"
+                        f"`/approve_wd {wd_id}` | `/reject_wd {wd_id}`"
+                    ),
+                    parse_mode="Markdown",
+                )
+            except Exception:
+                pass
         return
 
     # ---------- ৩) Admin স্টেটসমূহ ----------
@@ -1152,75 +1418,195 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if state == "admin_add_subtask_platform":
             context.user_data["st_platform"] = text
             context.user_data["state"] = "admin_add_subtask_title"
-            await update.message.reply_text("📝 সাব-টাস্কের **নাম** লিখুন:", parse_mode="Markdown")
+            await update.message.reply_text("📝 সাব-টাস্কের **নাম** লিখুন (যেমন: `Twitter 2FA+Cook`):", parse_mode="Markdown")
             return
+
         if state == "admin_add_subtask_title":
             context.user_data["st_title"] = text
             context.user_data["state"] = "admin_add_subtask_rate_bdt"
-            await update.message.reply_text("💰 কাজের **রেট (টাকায়)** লিখুন:", parse_mode="Markdown")
+            await update.message.reply_text("💰 কাজের **রেট (টাকায়)** লিখুন (যেমন: `5.70`):", parse_mode="Markdown")
             return
+
         if state == "admin_add_subtask_rate_bdt":
-            context.user_data["st_rate_bdt"] = float(text)
+            try:
+                rate_bdt = float(text)
+            except ValueError:
+                await update.message.reply_text("❌ সঠিক সংখ্যা লিখুন (যেমন: `5.70`)।", parse_mode="Markdown")
+                return
+            context.user_data["st_rate_bdt"] = rate_bdt
             context.user_data["state"] = "admin_add_subtask_rate_usd"
-            await update.message.reply_text("💵 কাজের **রেট (USD)** লিখুন:", parse_mode="Markdown")
+            await update.message.reply_text("💵 কাজের **রেট (USD ডলারে)** লিখুন (যেমন: `0.043` বা না থাকলে `0`):", parse_mode="Markdown")
             return
+
         if state == "admin_add_subtask_rate_usd":
-            context.user_data["st_rate_usd"] = float(text)
+            try:
+                rate_usd = float(text)
+            except ValueError:
+                await update.message.reply_text("❌ সঠিক সংখ্যা লিখুন (যেমন: `0.043`)।", parse_mode="Markdown")
+                return
+            context.user_data["st_rate_usd"] = rate_usd
             context.user_data["state"] = "admin_add_subtask_mode"
-            await update.message.reply_text("⚙️ মোড লিখুন (`1` = auto_2fa_cook, `2` = normal):", parse_mode="Markdown")
+            await update.message.reply_text(
+                "⚙️ টাস্ক টাইপ লিখুন:\n"
+                "`1` = বট থেকে অটো ইউজারনেম/পাসওয়ার্ড + 2FA Set + Cookies\n"
+                "`2` = ইউজার নিজে ইউজারনেম/পাসওয়ার্ড দেবে",
+                parse_mode="Markdown",
+            )
             return
+
         if state == "admin_add_subtask_mode":
             mode = "auto_2fa_cook" if text.strip() == "1" else "normal"
+            plat = context.user_data.get("st_platform", "Twitter")
+            title = context.user_data.get("st_title", "New Task")
+            rbdt = context.user_data.get("st_rate_bdt", 0.0)
+            rusd = context.user_data.get("st_rate_usd", 0.0)
+
             conn = sqlite3.connect(DB_PATH)
             cur = conn.cursor()
             cur.execute(
-                "INSERT INTO sub_tasks (platform, title, rate_bdt, rate_usd, task_mode) VALUES (?, ?, ?, ?, ?)",
-                (
-                    context.user_data.get("st_platform", "Twitter"),
-                    context.user_data.get("st_title", "New Task"),
-                    context.user_data.get("st_rate_bdt", 0.0),
-                    context.user_data.get("st_rate_usd", 0.0),
-                    mode,
-                ),
+                """
+                INSERT INTO sub_tasks (platform, title, rate_bdt, rate_usd, task_mode)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (plat, title, rbdt, rusd, mode),
             )
+            tid = cur.lastrowid
             conn.commit()
             conn.close()
+
             context.user_data.clear()
-            await update.message.reply_text("✅ সাব-টাস্ক যোগ হয়েছে!", reply_markup=admin_keyboard())
+            await update.message.reply_text(
+                f"✅ **নতুন সাব-টাস্ক যোগ হয়েছে!**\n"
+                f"ID: `#{tid}`\nক্যাটাগরি: {plat}\nনাম: {title}\nরেট: {rbdt:.2f} ৳ (${rusd:.3f})\nমোড: `{mode}`",
+                parse_mode="Markdown",
+                reply_markup=admin_keyboard(),
+            )
+            return
+
+        if state == "admin_add_prod_name":
+            context.user_data["prod_name"] = text
+            context.user_data["state"] = "admin_add_prod_price"
+            await update.message.reply_text("💰 প্রোডাক্টের **দাম (টাকায়)** লিখুন (যেমন: `100`):", parse_mode="Markdown")
+            return
+
+        if state == "admin_add_prod_price":
+            try:
+                price = float(text)
+                if price < 0:
+                    raise ValueError
+            except ValueError:
+                await update.message.reply_text("❌ সঠিক সংখ্যায় দাম লিখুন (যেমন: `150`)।", parse_mode="Markdown")
+                return
+            context.user_data["prod_price"] = price
+            context.user_data["state"] = "admin_add_prod_stock"
+            await update.message.reply_text("📦 **স্টক সংখ্যা** লিখুন (যেমন: `10`):", parse_mode="Markdown")
+            return
+
+        if state == "admin_add_prod_stock":
+            try:
+                stock = int(text)
+                if stock < 0:
+                    raise ValueError
+            except ValueError:
+                await update.message.reply_text("❌ সঠিক পূর্ণসংখ্যা লিখুন (যেমন: `10`)।", parse_mode="Markdown")
+                return
+            context.user_data["prod_stock"] = stock
+            context.user_data["state"] = "admin_add_prod_desc"
+            await update.message.reply_text("📝 প্রোডাক্টের **সংক্ষিপ্ত বিবরণ** লিখুন (না থাকলে `না` লিখুন):", parse_mode="Markdown")
+            return
+
+        if state == "admin_add_prod_desc":
+            desc = "" if text in ["না", "no", "NO", "-"] else text
+            pname = context.user_data.get("prod_name", "Product")
+            pprice = context.user_data.get("prod_price", 0.0)
+            pstock = context.user_data.get("prod_stock", 0)
+            now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+            conn = sqlite3.connect(DB_PATH)
+            cur = conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO products (name, price, description, stock, is_active, created_at)
+                VALUES (?, ?, ?, ?, 1, ?)
+                """,
+                (pname, pprice, desc, pstock, now),
+            )
+            pid = cur.lastrowid
+            conn.commit()
+            conn.close()
+
+            context.user_data.clear()
+            await update.message.reply_text(
+                f"✅ **প্রোডাক্ট সফলভাবে যোগ হয়েছে!**\n"
+                f"ID: `#{pid}`\nনাম: {pname}\nদাম: {pprice:.2f} টাকা\nস্টক: {pstock} টি\nবিবরণ: {desc or 'নেই'}",
+                parse_mode="Markdown",
+                reply_markup=admin_keyboard(),
+            )
             return
 
         if state == "admin_set_bonus":
-            set_refer_bonus(float(text))
+            try:
+                val = float(text)
+                if val < 0:
+                    raise ValueError
+            except ValueError:
+                await update.message.reply_text("❌ সঠিক সংখ্যা লিখুন।")
+                return
+            set_refer_bonus(val)
             context.user_data.clear()
-            await update.message.reply_text("✅ রেফার বোনাস আপডেট হয়েছে।", reply_markup=admin_keyboard())
+            await update.message.reply_text(f"✅ রেফার বোনাস *{val:.2f} টাকা* হয়েছে।", parse_mode="Markdown", reply_markup=admin_keyboard())
             return
+
         if state == "admin_add_method":
-            add_payment_method(text)
+            msg = f"✅ নতুন পেমেন্ট মেথড *{text}* যোগ হয়েছে।" if add_payment_method(text) else "⚠️ আগে থেকেই আছে।"
             context.user_data.clear()
-            await update.message.reply_text("✅ পেমেন্ট মেথড যোগ হয়েছে।", reply_markup=admin_keyboard())
+            await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=admin_keyboard())
             return
+
         if state == "admin_set_user_balance":
-            uid_s, bal_s = text.split()
+            parts = text.split()
+            if len(parts) != 2:
+                await update.message.reply_text("❌ ফরম্যাট: `USER_ID AMOUNT`", parse_mode="Markdown")
+                return
+            try:
+                target_id = int(parts[0])
+                new_bal = float(parts[1])
+            except ValueError:
+                await update.message.reply_text("❌ সঠিক ID ও ব্যালেন্স দিন।")
+                return
             conn = sqlite3.connect(DB_PATH)
             cur = conn.cursor()
-            cur.execute("UPDATE users SET balance = ? WHERE user_id = ?", (float(bal_s), int(uid_s)))
+            cur.execute("UPDATE users SET balance = ? WHERE user_id = ?", (new_bal, target_id))
+            updated = cur.rowcount
             conn.commit()
             conn.close()
             context.user_data.clear()
-            await update.message.reply_text("✅ ব্যালেন্স আপডেট হয়েছে।", reply_markup=admin_keyboard())
-            return
-        if state == "admin_acc_decision":
-            act, sid = text.split()
-            context.user_data.clear()
-            await process_account_decision(update, context, sid, "approved" if act.lower() == "approve" else "rejected")
-            return
-        if state == "admin_wd_decision":
-            act, wid = text.split()
-            context.user_data.clear()
-            await process_withdraw_decision(update, context, wid, "approved" if act.lower() == "approve" else "rejected")
+            await update.message.reply_text(
+                f"✅ ইউজার `{target_id}` ব্যালেন্স *{new_bal:.2f} টাকা*।" if updated else "❌ ID পাওয়া যায়নি।",
+                parse_mode="Markdown",
+                reply_markup=admin_keyboard(),
+            )
             return
 
-    # ---------- ৪) মূল মেনু বাটন ----------
+        if state == "admin_acc_decision":
+            parts = text.split()
+            if len(parts) != 2 or parts[0].lower() not in ["approve", "reject"]:
+                await update.message.reply_text("❌ লিখুন: `approve ID` বা `reject ID`", parse_mode="Markdown")
+                return
+            context.user_data.clear()
+            await process_account_decision(update, context, parts[1], "approved" if parts[0].lower() == "approve" else "rejected")
+            return
+
+        if state == "admin_wd_decision":
+            parts = text.split()
+            if len(parts) != 2 or parts[0].lower() not in ["approve", "reject"]:
+                await update.message.reply_text("❌ লিখুন: `approve ID` বা `reject ID`", parse_mode="Markdown")
+                return
+            context.user_data.clear()
+            await process_withdraw_decision(update, context, parts[1], "approved" if parts[0].lower() == "approve" else "rejected")
+            return
+
+    # ---------- ৪) মূল Reply Keyboard বাটন হ্যান্ডলিং ----------
     if text in ["📋 কাজ", "📋 Tasks"]:
         await update.message.reply_text(
             "🖍 **যেকোনো একটি কাজ সিলেক্ট করুন** 🔻",
@@ -1229,15 +1615,21 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    # প্ল্যাটফর্ম বাটন সিলেক্ট
     for plat in get_distinct_platforms():
         if text.endswith(f"{plat} কাজ") or text.endswith(f"{plat} Task"):
+            platform_bn = {"Twitter": "টুইটার কাজ", "Gmail": "জিমেইল কাজ", "Instagram": "ইনস্টাগ্রাম কাজ"}.get(plat, f"{plat} কাজ")
+            icon = {"Twitter": "𝕏", "Gmail": "📧", "Instagram": "📸"}.get(plat, "🔹")
             await update.message.reply_text(
+                f"{icon} **{platform_bn}**\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
                 f"🟩 **নিচের কাজটি সিলেক্ট করুন** ⬇️",
                 parse_mode="Markdown",
                 reply_markup=subtask_keyboard(plat, user.id),
             )
             return
 
+    # সাব-টাস্ক বাটন সিলেক্ট
     for _, plat, title, rate_bdt, rate_usd, mode, tut_link in get_sub_tasks():
         expected_usd = f"{title} ({rate_bdt:.2f} ৳) | (${rate_usd:.3f})"
         expected_bdt = f"{title} ({rate_bdt:.2f} ৳)"
@@ -1254,21 +1646,107 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 context.user_data["gen_password"] = gen_pass
                 context.user_data["state"] = "awaiting_2fa_set_click"
 
+                icon = {"Twitter": "𝕏", "Gmail": "📧", "Instagram": "📸"}.get(plat, "🔹")
                 await update.message.reply_text(
-                    f"🔹 **{title} কাজ**\n"
-                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"{icon} **{title} কাজ**\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n\n"
                     f"👤 **Username:** `{gen_user}`\n"
-                    f"🛡 **Password:** `{gen_pass}`\n"
+                    f"🛡 **Password:** `{gen_pass}`\n\n"
                     f"━━━━━━━━━━━━━━━━━━━━\n"
-                    f"✅ উপরের তথ্য দিয়ে {plat} অ্যাকাউন্ট খুলে 2FA চালু করুন।\n"
-                    f"🟩 এরপর নিচের **2FA Set** বাটনে ক্লিক করুন 🔻",
+                    f"✅ **উপরের ইউজারনেম ও পাসওয়ার্ড দিয়ে {plat} অ্যাকাউন্ট খুলুন, তারপর 2FA (Authenticator অ্যাপ) চালু করুন।**\n\n"
+                    f"🟩 **এরপর নিচের 2FA Set বাটনে ক্লিক করুন** 🔻",
                     parse_mode="Markdown",
                     reply_markup=two_fa_set_keyboard(user.id),
                 )
             else:
                 context.user_data["state"] = "awaiting_normal_username"
-                await update.message.reply_text("অ্যাকাউন্টের **Username / Email** লিখুন:", parse_mode="Markdown")
+                await update.message.reply_text(
+                    f"আপনি *{title}* ({rate_bdt:.2f} ৳) সিলেক্ট করেছেন।\nঅ্যাকাউন্টের **Username / Email** লিখুন:",
+                    parse_mode="Markdown",
+                )
             return
+
+    # প্রোডাক্ট / প্রক্সি লিস্ট
+    if text in ["🆕 প্রক্সি কিনুন", "🆕 Buy Proxy", "🌐 প্রক্সি / প্রোডাক্ট কিনুন", "🌐 Buy Proxy / Products"]:
+        products = [p for p in get_active_products() if p[4] > 0]
+        if not products:
+            await update.message.reply_text(
+                "📦 বর্তমানে কোনো প্রক্সি/প্রোডাক্ট স্টকে নেই। পরে আবার চেষ্টা করুন।",
+                reply_markup=main_keyboard(user.id),
+            )
+            return
+        msg = "🛒 **উপলব্ধ প্রক্সি ও প্রোডাক্ট তালিকা:**\n\n"
+        for pid, name, price, desc, stock in products:
+            msg += f"• **#{pid} {name}** — *{price:.2f}৳* (স্টক: {stock})\n"
+            if desc:
+                msg += f"  _{desc}_\n"
+        msg += "\nকিনতে নিচের বাটনে ক্লিক করুন:"
+        await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=products_keyboard(user.id))
+        return
+
+    # প্রোডাক্ট কেনার বাটন
+    if text.startswith("🛒 #"):
+        try:
+            pid = int(text.split()[1].replace("#", ""))
+        except (IndexError, ValueError):
+            await update.message.reply_text("❌ সঠিক প্রোডাক্ট নির্বাচন করুন।")
+            return
+
+        conn = sqlite3.connect(DB_PATH)
+        cur = conn.cursor()
+        cur.execute("SELECT name, price, stock FROM products WHERE id = ? AND is_active = 1", (pid,))
+        prow = cur.fetchone()
+        if not prow or prow[2] <= 0:
+            conn.close()
+            await update.message.reply_text("❌ দুঃখিত, এই প্রোডাক্টটি স্টক আউট হয়ে গেছে।", reply_markup=main_keyboard(user.id))
+            return
+        pname, pprice, pstock = prow
+        cur.execute("SELECT balance FROM users WHERE user_id = ?", (user.id,))
+        urow = cur.fetchone()
+        ubal = float(urow[0]) if urow else 0.0
+        if ubal < pprice:
+            conn.close()
+            await update.message.reply_text(
+                f"❌ পর্যাপ্ত ব্যালেন্স নেই!\nপ্রোডাক্টের দাম: *{pprice:.2f}৳*\nআপনার ব্যালেন্স: *{ubal:.2f}৳*",
+                parse_mode="Markdown",
+                reply_markup=main_keyboard(user.id),
+            )
+            return
+
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cur.execute("UPDATE users SET balance = balance - ? WHERE user_id = ?", (pprice, user.id))
+        cur.execute("UPDATE products SET stock = stock - 1 WHERE id = ?", (pid,))
+        cur.execute(
+            """
+            INSERT INTO product_orders (user_id, product_id, product_name, price, status, created_at)
+            VALUES (?, ?, ?, ?, 'pending', ?)
+            """,
+            (user.id, pid, pname, pprice, now),
+        )
+        oid = cur.lastrowid
+        conn.commit()
+        conn.close()
+
+        await update.message.reply_text(
+            f"✅ **অর্ডার সফল হয়েছে!**\nঅর্ডার ID: `#{oid}`\nপ্রোডাক্ট: {pname}\nকাটা হয়েছে: {pprice:.2f}৳\n\nএডমিন দ্রুত ডেলিভারি করে দেবেন।",
+            parse_mode="Markdown",
+            reply_markup=main_keyboard(user.id),
+        )
+        for admin_id in ADMIN_IDS:
+            try:
+                await context.bot.send_message(
+                    chat_id=admin_id,
+                    text=(
+                        f"🛍 **নতুন প্রোডাক্ট অর্ডার (#{oid})**\n"
+                        f"ইউজার: `{user.id}` (@{user.username or 'N/A'})\n"
+                        f"প্রোডাক্ট: {pname} (`#{pid}`)\nমূল্য: {pprice:.2f}৳\n\n"
+                        f"ডেলিভার করতে: `/deliver {oid} তথ্য`\nবাতিল/রিফান্ড: `/cancel_order {oid}`"
+                    ),
+                    parse_mode="Markdown",
+                )
+            except Exception:
+                pass
+        return
 
     if text in ["💰 ব্যালেন্স", "💰 Balance"]:
         conn = sqlite3.connect(DB_PATH)
@@ -1327,34 +1805,192 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if text in get_payment_methods():
         context.user_data["wd_method"] = text
         context.user_data["state"] = "awaiting_withdraw_number"
-        await update.message.reply_text(f"আপনার *{text}* নম্বর লিখুন:", parse_mode="Markdown")
+        await update.message.reply_text(f"আপনার *{text}* নম্বর/অ্যাকাউন্ট লিখুন:", parse_mode="Markdown")
         return
 
     if text in ["🛟 সাপোর্ট", "🛟 Support"]:
-        await update.message.reply_text(f"🛟 সাপোর্ট: {get_setting('support_contact', '@AdminSupport')}", reply_markup=main_keyboard(user.id))
+        support = get_setting("support_contact", "@AdminSupport")
+        await update.message.reply_text(f"🛟 সাপোর্টের জন্য যোগাযোগ করুন: {support}", reply_markup=main_keyboard(user.id))
         return
 
     if text in ["👥 আমার রেফারেল", "👥 My Referrals"]:
         bot_username = (await context.bot.get_me()).username
         ref_link = f"https://t.me/{bot_username}?start={user.id}"
-        await update.message.reply_text(f"👥 রেফারেল লিংক:\n`{ref_link}`", parse_mode="Markdown", reply_markup=main_keyboard(user.id))
+        bonus = get_refer_bonus()
+        lock_msg = (
+            "\n🔒 রেফার বোনাস আনলক করতে ইউজারের ১টি অ্যাকাউন্ট Approve হতে হবে।"
+            if is_refer_lock_enabled()
+            else "\n✅ রেফারের সাথে সাথেই বোনাস যোগ হবে।"
+        )
+        await update.message.reply_text(
+            f"👥 আপনার রেফারেল লিংক:\n`{ref_link}`\n\nপ্রতি রেফারে *{bonus:.2f} টাকা*।{lock_msg}",
+            parse_mode="Markdown",
+            reply_markup=main_keyboard(user.id),
+        )
         return
 
     if text in ["🆕 আমি নতুন", "🆕 I am New"]:
-        await update.message.reply_text("🆕 কাজ সিলেক্ট করে 2FA Key দিন → কোড কপি করুন → কুকিজ পেস্ট করুন।", reply_markup=main_keyboard(user.id))
+        await update.message.reply_text(
+            "🆕 **নতুনদের গাইড:**\n"
+            "1. 📋 কাজ থেকে Twitter / Gmail / Instagram সিলেক্ট করুন।\n"
+            "2. বট থেকে দেওয়া Username ও Password দিয়ে অ্যাকাউন্ট খুলে 2FA চালু করুন।\n"
+            "3. 🔐 2FA Set বাটনে 2FA Key বসালে 2FA কোড জেনারেট হবে।\n"
+            "4. এরপর 🍪 একাউন্ট কুকিজ বসান বাটনে কুকিজ দিয়ে ✅ সাবমিট করুন।\n"
+            "5. 💼 উত্তোলন থেকে বিকাশ/নগদে টাকা নিন।",
+            parse_mode="Markdown",
+            reply_markup=main_keyboard(user.id),
+        )
         return
 
     if text in ["🌍 ভাষা পরিবর্তন", "🌍 Change Language"]:
-        new_lang = "en" if get_user_lang(user.id) == "bn" else "bn"
+        current = get_user_lang(user.id)
+        new_lang = "en" if current == "bn" else "bn"
         set_user_lang(user.id, new_lang)
-        await update.message.reply_text("🌍 Language updated.", reply_markup=main_keyboard(user.id))
+        msg = "🌍 Language switched to **English**." if new_lang == "en" else "🌍 ভাষা **বাংলা** করা হয়েছে।"
+        await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=main_keyboard(user.id))
         return
 
-    if text == "🛠 Admin Dashboard" and is_admin(user.id):
+    # ---------- ৫) Admin Dashboard বাটনসমূহ ----------
+    if text == "🛠 Admin Dashboard":
+        if not is_admin(user.id):
+            await update.message.reply_text("⛔ শুধুমাত্র এডমিন এই মেনু ব্যবহার করতে পারবেন।")
+            return
         await update.message.reply_text("🛠 **Admin Dashboard**", parse_mode="Markdown", reply_markup=admin_keyboard())
         return
 
-    await update.message.reply_text("নিচের বাটন ব্যবহার করুন অথবা /start চাপুন।", reply_markup=main_keyboard(user.id))
+    if is_admin(user.id):
+        if text == "➕ সাব-টাস্ক যোগ করুন":
+            context.user_data["state"] = "admin_add_subtask_platform"
+            await update.message.reply_text(
+                "📂 প্ল্যাটফর্ম ক্যাটাগরির নাম লিখুন (যেমন: `Twitter`, `Gmail`, `Instagram`):",
+                parse_mode="Markdown",
+            )
+            return
+
+        if text == "📋 সাব-টাস্ক তালিকা":
+            tasks = get_sub_tasks()
+            if not tasks:
+                await update.message.reply_text("কোনো সাব-টাস্ক নেই।", reply_markup=admin_keyboard())
+                return
+            msg = "📋 **সব সাব-টাস্ক:**\n\n"
+            for tid, plat, title, rbdt, rusd, mode, _ in tasks:
+                msg += f"• `#{tid}` [{plat}] {title} — {rbdt:.2f}৳ (${rusd:.3f}) | `{mode}`\n  মুছতে: `/del_task {tid}`\n"
+            await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=admin_keyboard())
+            return
+
+        if text == "➕ প্রোডাক্ট যোগ করুন":
+            context.user_data["state"] = "admin_add_prod_name"
+            await update.message.reply_text("🆕 নতুন প্রোডাক্টের **নাম** লিখুন (যেমন: `USA Residential Proxy`):", parse_mode="Markdown")
+            return
+
+        if text == "📦 প্রোডাক্ট তালিকা / মুছুন":
+            prods = get_active_products()
+            if not prods:
+                await update.message.reply_text("কোনো প্রোডাক্ট যোগ করা হয়নি।", reply_markup=admin_keyboard())
+                return
+            msg = "📦 **সব প্রোডাক্ট:**\n\n"
+            for pid, name, price, desc, stock in prods:
+                msg += f"• `#{pid}` {name} | {price:.2f}৳ | স্টক: {stock}\n  মুছতে: `/del_prod {pid}`\n"
+            await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=admin_keyboard())
+            return
+
+        if text == "🛍 পেন্ডিং অর্ডার":
+            conn = sqlite3.connect(DB_PATH)
+            cur = conn.cursor()
+            rows = cur.execute(
+                "SELECT id, user_id, product_name, price FROM product_orders WHERE status = 'pending' ORDER BY id DESC LIMIT 10"
+            ).fetchall()
+            conn.close()
+            if not rows:
+                await update.message.reply_text("কোনো পেন্ডিং অর্ডার নেই।", reply_markup=admin_keyboard())
+                return
+            msg = "🛍 **পেন্ডিং অর্ডারসমূহ:**\n\n"
+            for r in rows:
+                msg += f"#{r[0]} | User `{r[1]}` | {r[2]} ({r[3]:.2f}৳)\n  `/deliver {r[0]} তথ্য` | `/cancel_order {r[0]}`\n"
+            await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=admin_keyboard())
+            return
+
+        if text == "⚙️ রেফার বোনাস সেট":
+            context.user_data["state"] = "admin_set_bonus"
+            await update.message.reply_text(f"বর্তমান বোনাস: *{get_refer_bonus():.2f} টাকা*\nনতুন বোনাস লিখুন:", parse_mode="Markdown")
+            return
+
+        if text in ["🔓 রেফার লক: চালু", "🔒 রেফার লক: বন্ধ"]:
+            new_state = not is_refer_lock_enabled()
+            set_refer_lock(new_state)
+            await update.message.reply_text(f"✅ রেফার লক এখন *{'চালু' if new_state else 'বন্ধ'}*।", parse_mode="Markdown", reply_markup=admin_keyboard())
+            return
+
+        if text == "➕ পেমেন্ট মেথড যোগ":
+            context.user_data["state"] = "admin_add_method"
+            await update.message.reply_text("নতুন পেমেন্ট মেথডের নাম লিখুন:")
+            return
+
+        if text == "💵 ইউজার ব্যালেন্স সেট":
+            context.user_data["state"] = "admin_set_user_balance"
+            await update.message.reply_text("ফরম্যাট: `USER_ID NEW_BALANCE`", parse_mode="Markdown")
+            return
+
+        if text == "✅ অ্যাকাউন্ট Approve/Reject":
+            context.user_data["state"] = "admin_acc_decision"
+            await update.message.reply_text("লিখুন: `approve ID` বা `reject ID`", parse_mode="Markdown")
+            return
+
+        if text == "🧾 উইথড্র Approve/Reject":
+            context.user_data["state"] = "admin_wd_decision"
+            await update.message.reply_text("লিখুন: `approve ID` বা `reject ID`", parse_mode="Markdown")
+            return
+
+        if text == "📋 পেন্ডিং অ্যাকাউন্ট":
+            conn = sqlite3.connect(DB_PATH)
+            cur = conn.cursor()
+            rows = cur.execute(
+                "SELECT id, user_id, platform, account_username, two_fa_key, cookies_data FROM account_submissions WHERE status = 'pending' ORDER BY id DESC LIMIT 10"
+            ).fetchall()
+            conn.close()
+            if not rows:
+                await update.message.reply_text("কোনো পেন্ডিং অ্যাকাউন্ট নেই।", reply_markup=admin_keyboard())
+                return
+            lines = []
+            for r in rows:
+                cook_icon = "✅" if r[5] else "❌"
+                lines.append(
+                    f"#{r[0]} | {r[2]} | `{r[1]}` | `{r[3]}` | 2FA: `{r[4] or 'N/A'}` | Cook: {cook_icon} (`/view_acc {r[0]}`)"
+                )
+            msg = "\n".join(lines)
+            await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=admin_keyboard())
+            return
+
+        if text == "💳 পেন্ডিং উইথড্র":
+            conn = sqlite3.connect(DB_PATH)
+            cur = conn.cursor()
+            rows = cur.execute(
+                "SELECT id, user_id, method, account_number, amount FROM withdrawals WHERE status = 'pending' ORDER BY id DESC LIMIT 10"
+            ).fetchall()
+            conn.close()
+            if not rows:
+                await update.message.reply_text("কোনো পেন্ডিং উইথড্র নেই।", reply_markup=admin_keyboard())
+                return
+            msg = "\n".join([f"#{r[0]} | `{r[1]}` | {r[2]} | `{r[3]}` | {r[4]:.2f} টাকা" for r in rows])
+            await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=admin_keyboard())
+            return
+
+        if text == "📊 বট স্ট্যাটাস":
+            conn = sqlite3.connect(DB_PATH)
+            cur = conn.cursor()
+            total_users = cur.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            total_subs = cur.execute("SELECT COUNT(*) FROM account_submissions").fetchone()[0]
+            pending_wd = cur.execute("SELECT COUNT(*) FROM withdrawals WHERE status = 'pending'").fetchone()[0]
+            total_prods = cur.execute("SELECT COUNT(*) FROM products").fetchone()[0]
+            pending_orders = cur.execute("SELECT COUNT(*) FROM product_orders WHERE status = 'pending'").fetchone()[0]
+            conn.close()
+            await update.message.reply_text(
+                f"📊 ইউজার: {total_users} | সাবমিশন: {total_subs} | পেন্ডিং উইথড্র: {pending_wd} | প্রোডাক্ট: {total_prods} | পেন্ডিং অর্ডার: {pending_orders} | বোনাস: {get_refer_bonus():.2f}৳",
+                reply_markup=admin_keyboard(),
+            )
+            return
+
+    await update.message.reply_text("নিচের Reply Keyboard বাটন ব্যবহার করুন অথবা /start চাপুন।", reply_markup=main_keyboard(user.id))
 
 
 # ==========================================
@@ -1373,6 +2009,10 @@ def main():
     app.add_handler(CommandHandler("del_task", del_task_cmd))
     app.add_handler(CommandHandler("deliver", deliver_order_cmd))
     app.add_handler(CommandHandler("cancel_order", cancel_order_cmd))
+    app.add_handler(CommandHandler("edit_task", edit_task_cmd))
+    app.add_handler(CommandHandler("edit_prod", edit_prod_cmd))
+    app.add_handler(CommandHandler("set_channel", set_channel_cmd))
+    app.add_handler(CommandHandler("set_support", set_support_cmd))
     app.add_handler(CallbackQueryHandler(copy_2fa_callback, pattern=r"^copy_2fa:"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     logger.info("Bot is running...")
