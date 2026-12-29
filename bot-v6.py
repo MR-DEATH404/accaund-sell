@@ -353,9 +353,9 @@ BTN_DEF = {
     'proxy':       ("🛒 প্রক্সি কিনুন", "6109561463544747928", "primary"),
     'lang':        ("🌐 ভাষা পরিবর্তন", "5408854183610688918", "danger"),
     'admin_panel': ("⚙️ Admin Panel", "6053063247530039664", "danger"),
-    'ig_task':     ("📸 Instagram 2FA", "5281024850096301559", "success"),
-    'fb_task':     ("📘 Facebook Cookies", "6235748783817234507", "success"),
-    'tw_task':     ("✖️ Twitter 2FA+Cook", "5281024850096301559", "primary"),
+    'ig_task':     ("Instagram 2FA", "5281024850096301559", "success"),
+    'fb_task':     ("Facebook Cookies", "6235748783817234507", "success"),
+    'tw_task':     ("Twitter 2FA+Cook", "5429584388403105995", "primary"),
     'set2fa':      ("🔐 2FA Set", "5429405838345265327", "success"),
     'send_uid':    ("🆔 Send UID", "5353001161878182134", "success"),
     'howto':       ("▶️ Task Tutorial", "5278611117130653414", "primary"),
@@ -382,7 +382,7 @@ def btn_label(key): return btn_over(key).get("text") or BTN_DEF[key][0]
 EM_DEF = {
     'em_fb': ("Facebook emoji", "6235748783817234507", "📘"),
     'em_ig': ("Instagram emoji", "5281024850096301559", "📸"),
-    'em_tw': ("Twitter emoji", "5281024850096301559", "✖️"),
+    'em_tw': ("Twitter emoji", "5429584388403105995", "𝕏"),
 }
 
 def em_premium(name): o = btn_over("em_" + name); return o["emoji"] if "emoji" in o else EM_DEF["em_" + name][1]
@@ -446,9 +446,11 @@ def getMainMenu(chat_id=None):
 
 def getWorkMenu():
     kb = []
+    row1 = []
+    if btn_on("fb_task"): row1.append(B("fb_task", fb_suffix()))
+    if btn_on("ig_task"): row1.append(B("ig_task", ig_suffix()))
+    if row1: kb.append(row1)
     if btn_on("tw_task"): kb.append([B("tw_task", tw_suffix())])
-    if btn_on("fb_task"): kb.append([B("fb_task", fb_suffix())])
-    if btn_on("ig_task"): kb.append([B("ig_task", ig_suffix())])
     kb.append([B("back")])
     return {"keyboard": kb, "resize_keyboard": True}
 
@@ -876,7 +878,12 @@ TASK_NAME = {"fb": "Facebook Cookies", "ig": "Instagram 2FA", "tw": "Twitter 2FA
 def default_password():
     return f"Razikul@{datetime.now(timezone(timedelta(hours=6))).strftime('%d')}"
 
-def task_password(k): return (admin_settings.get("passwords") or {}).get(k) or default_password()
+def task_password(k):
+    base = (admin_settings.get("passwords") or {}).get(k)
+    day = datetime.now(timezone(timedelta(hours=6))).strftime('%d')
+    if not base:
+        return f"Razikul@{day}"
+    return f"{base}{day}"
 
 def pw_panel():
     t = f"{PEM['key']} <b>Password Settings</b>\n\n"
