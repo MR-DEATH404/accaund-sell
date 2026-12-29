@@ -145,7 +145,6 @@ def init_db():
         )
     """)
 
-    # পুরনো DB থাকলে নতুন কলাম সেফলি যোগ করা
     for alter_sql in [
         "ALTER TABLE account_submissions ADD COLUMN task_type TEXT DEFAULT 'normal'",
         "ALTER TABLE account_submissions ADD COLUMN two_fa_key TEXT DEFAULT ''",
@@ -167,7 +166,6 @@ def init_db():
     for method in ["বিকাশ", "নগদ"]:
         cur.execute("INSERT OR IGNORE INTO payment_methods (name) VALUES (?)", (method,))
 
-    # ডিফল্ট সাব-টাস্ক সিড
     cur.execute("SELECT COUNT(*) FROM sub_tasks")
     if cur.fetchone()[0] == 0:
         default_subtasks = [
@@ -188,7 +186,6 @@ def init_db():
 
 
 def generate_random_username(platform: str) -> str:
-    """বট থেকে অটো ইউজারনেম জেনারেট করবে (যেমন: jamesceie70)।"""
     first_parts = [
         "james", "alex", "david", "nurmomin", "lucas", "noah",
         "liam", "ethan", "mason", "logan", "ryan", "aris", "farhan",
@@ -199,7 +196,6 @@ def generate_random_username(platform: str) -> str:
 
 
 def generate_random_password() -> str:
-    """বট থেকে অটো শক্তিশালী পাসওয়ার্ড জেনারেট করবে (যেমন: Nurmomin@29)।"""
     words = ["Nurmomin", "Future", "Master", "Secure", "Hunter", "Alpha", "Tiger", "Power"]
     symbols = ["@", "#", "$", "&"]
     num = random.randint(10, 99)
@@ -207,7 +203,6 @@ def generate_random_password() -> str:
 
 
 def generate_totp_code(secret: str, period: int = 30, digits: int = 6) -> str:
-    """Base32 2FA Secret Key থেকে আসল TOTP ৬ সংখ্যার কোড জেনারেট করে।"""
     cleaned = "".join(secret.upper().split())
     padding = "=" * ((8 - len(cleaned) % 8) % 8)
     try:
@@ -223,7 +218,6 @@ def generate_totp_code(secret: str, period: int = 30, digits: int = 6) -> str:
 
 
 def generate_6digit_2fa_code() -> str:
-    """৬ সংখ্যার 2FA ভেরিফিকেশন কোড জেনারেট করবে।"""
     return "".join(random.choices(string.digits, k=6))
 
 
@@ -338,18 +332,20 @@ def set_user_lang(user_id: int, lang: str):
     conn.close()
 
 
+# ✅ রঙিন বাটন হেল্পার (Bot API 9.4+ api_kwargs সহ - সব ভার্সনে কাজ করবে)
 def styled_btn(text: str, style: str | None = None) -> KeyboardButton:
-    """Bot API 9.4+ রঙিন বাটন সাপোর্ট (fallback সহ)।"""
-    try:
-        if style:
-            return KeyboardButton(text=text, style=style)
-        return KeyboardButton(text=text)
-    except TypeError:
-        return KeyboardButton(text=text)
+    """
+    style অপশনসমূহ:
+      - 'primary' = নীল (Blue)
+      - 'success' = সবুজ (Green)
+      - 'danger'  = লাল (Red)
+    """
+    if style:
+        return KeyboardButton(text=text, api_kwargs={"style": style})
+    return KeyboardButton(text=text)
 
 
 async def try_release_refer_bonus(user_id: int, context: ContextTypes.DEFAULT_TYPE):
-    """ইউজারের অ্যাকাউন্ট Approve/Verify হলে লক করা রেফার বোনাস রিলিজ করবে।"""
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
     cur.execute("SELECT referred_by, refer_bonus_paid FROM users WHERE user_id = ?", (user_id,))
@@ -393,7 +389,7 @@ async def try_release_refer_bonus(user_id: int, context: ContextTypes.DEFAULT_TY
 
 
 # ==========================================
-# ৩. Reply Keyboard বাটন লেআউট
+# ৩. Reply Keyboard বাটন লেআউট (স্ক্রিনশট অনুযায়ী কালারিং)
 # ==========================================
 def main_keyboard(user_id: int) -> ReplyKeyboardMarkup:
     lang = get_user_lang(user_id)
@@ -452,7 +448,6 @@ def subtask_keyboard(platform: str, user_id: int) -> ReplyKeyboardMarkup:
 
 
 def two_fa_set_keyboard(user_id: int) -> ReplyKeyboardMarkup:
-    """ধাপ ১: 2FA Set, কিভাবে কাজ করব, ফিরে যান বাটন।"""
     lang = get_user_lang(user_id)
     if lang == "en":
         rows = [
@@ -470,7 +465,6 @@ def two_fa_set_keyboard(user_id: int) -> ReplyKeyboardMarkup:
 
 
 def after_2fa_code_keyboard(user_id: int) -> ReplyKeyboardMarkup:
-    """ধাপ ২: 2FA কোড জেনারেট হওয়ার পর কুকিজ সেট ও সাবমিট বাটন।"""
     lang = get_user_lang(user_id)
     if lang == "en":
         rows = [
@@ -630,7 +624,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ==========================================
-# ৫. এডমিন কমান্ডসমূহ (Approve / Reject / View Cookies / Deliver)
+# ৫. এডমিন কমান্ডসমূহ
 # ==========================================
 async def approve_acc_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
@@ -651,7 +645,6 @@ async def reject_acc_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def view_acc_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """সাবমিশনের সম্পূর্ণ তথ্য ও কুকিজ দেখার কমান্ড: /view_acc ID"""
     if not is_admin(update.effective_user.id):
         return
     if not context.args:
@@ -936,7 +929,6 @@ async def cancel_order_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def edit_task_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """সাব-টাস্কের রেট এডিট: /edit_task ID BDT_RATE USD_RATE"""
     if not is_admin(update.effective_user.id):
         return
     if len(context.args) < 2:
@@ -970,7 +962,6 @@ async def edit_task_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def edit_prod_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """প্রোডাক্টের দাম ও স্টক এডিট: /edit_prod ID PRICE STOCK"""
     if not is_admin(update.effective_user.id):
         return
     if len(context.args) < 3:
@@ -1004,7 +995,6 @@ async def edit_prod_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def set_channel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """অফিসিয়াল চ্যানেল লিংক আপডেট: /set_channel URL"""
     if not is_admin(update.effective_user.id):
         return
     if not context.args:
@@ -1018,7 +1008,6 @@ async def set_channel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def set_support_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """সাপোর্ট কন্টাক্ট আপডেট: /set_support @Username"""
     if not is_admin(update.effective_user.id):
         return
     if not context.args:
@@ -1052,7 +1041,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
     state = context.user_data.get("state")
 
-    # বাতিল / ফিরে যান বাটন
     if text in ["❌ বাতিল", "❌ Cancel"]:
         context.user_data.clear()
         await update.message.reply_text(
@@ -1117,7 +1105,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # একাউন্ট কুকিজ অপশন বাটন
     if text in ["🍪 একাউন্ট কুকিজ বসান", "🍪 Set Account Cookies"]:
         if state != "awaiting_2fa_submit":
             await update.message.reply_text("⚠️ আগে 2FA Key সেট করুন।")
@@ -1134,7 +1121,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ইউজার কুকিজ পেস্ট করলে সেভ করে সাবমিট বাটন দেখানো
     if state == "awaiting_cookies_input":
         if len(text) < 5:
             await update.message.reply_text("❌ সঠিক একাউন্ট কুকিজ দিন।")
@@ -1294,7 +1280,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # নরমাল (ম্যানুয়াল) অ্যাকাউন্ট সাবমিশন ফ্লো
     if state == "awaiting_normal_username":
         context.user_data["normal_username"] = text
         context.user_data["state"] = "awaiting_normal_password"
@@ -1615,7 +1600,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # প্ল্যাটফর্ম বাটন সিলেক্ট
     for plat in get_distinct_platforms():
         if text.endswith(f"{plat} কাজ") or text.endswith(f"{plat} Task"):
             platform_bn = {"Twitter": "টুইটার কাজ", "Gmail": "জিমেইল কাজ", "Instagram": "ইনস্টাগ্রাম কাজ"}.get(plat, f"{plat} কাজ")
@@ -1629,7 +1613,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
 
-    # সাব-টাস্ক বাটন সিলেক্ট
     for _, plat, title, rate_bdt, rate_usd, mode, tut_link in get_sub_tasks():
         expected_usd = f"{title} ({rate_bdt:.2f} ৳) | (${rate_usd:.3f})"
         expected_bdt = f"{title} ({rate_bdt:.2f} ৳)"
@@ -1666,7 +1649,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
             return
 
-    # প্রোডাক্ট / প্রক্সি লিস্ট
     if text in ["🆕 প্রক্সি কিনুন", "🆕 Buy Proxy", "🌐 প্রক্সি / প্রোডাক্ট কিনুন", "🌐 Buy Proxy / Products"]:
         products = [p for p in get_active_products() if p[4] > 0]
         if not products:
@@ -1684,7 +1666,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=products_keyboard(user.id))
         return
 
-    # প্রোডাক্ট কেনার বাটন
     if text.startswith("🛒 #"):
         try:
             pid = int(text.split()[1].replace("#", ""))
