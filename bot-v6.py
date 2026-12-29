@@ -139,7 +139,8 @@ admin_settings = {
     "proxy_stock": [],
     "promo_codes": {},
     "promo_on": True,
-    "last_backup": 0
+    "last_backup": 0,
+    "custom_tasks": []
 }
 bot_username = "EasyIncomeX_bot"
 bot_id = None
@@ -164,7 +165,8 @@ def load_db():
                     admin_settings[k] = v
                 for k, dv in [("admins", []), ("join_channels", []), ("support_links", []),
                               ("wd", {}), ("buttons", {}), ("passwords", {}),
-                              ("proxy_stock", []), ("promo_codes", {}), ("promo_on", True)]:
+                              ("proxy_stock", []), ("promo_codes", {}), ("promo_on", True),
+                              ("custom_tasks", [])]:
                     if k not in admin_settings: admin_settings[k] = dv
         except:
             pass
@@ -449,6 +451,9 @@ def getWorkMenu():
     if btn_on("tw_task"): kb.append([B("tw_task", tw_suffix())])
     if btn_on("fb_task"): kb.append([B("fb_task", fb_suffix())])
     if btn_on("ig_task"): kb.append([B("ig_task", ig_suffix())])
+    for ct in admin_settings.get("custom_tasks", []):
+        if ct.get("on", True):
+            kb.append([{"text": f"{ct['name']} (৳{float(ct.get('rate', 0)):.2f})"}])
     kb.append([B("back")])
     return {"keyboard": kb, "resize_keyboard": True}
 
@@ -477,7 +482,7 @@ def ab(text, icon, style="primary"):
 
 ADMIN_LABELS = {
     "📊 Status": "admin_users", "🔍 User Search / Ban": "admin_usersearch", "📢 Broadcast": "admin_broadcast",
-    "🎛 Control Panel": "admin_cp", "💰 Set Rates": "admin_set_rates", "💬 Support Link": "admin_support",
+    "🎛 Control Panel": "admin_cp", "💰 Set Rates": "admin_set_rates", "🛠 Manage Tasks": "admin_tasks", "💬 Support Link": "admin_support",
     "📢 Join Channel": "admin_channel", "💸 Withdraw Methods": "admin_withdraw_methods", "⏳ Pending Withdraw": "admin_pending_wd",
     "▶️ Tutorial Settings": "__tutorial", "🔐 Password Settings": "admin_password", "🎁 Referral Settings": "admin_ref_settings",
     "🎨 Customize": "admin_customize", "🎁 Bonus & Limits": "admin_bonus_limits", "🎟 Promo Codes": "admin_promo",
@@ -498,6 +503,7 @@ def getAdminReplyMenu(chat_id):
         [ab("📊 Status", "5352861489541714456"), ab("🔍 User Search / Ban", "5353032893096567467", "danger")],
         [ab("📢 Broadcast", "5337302974806922068", "success"), ab("🔧 Maintenance", "6053063247530039664", "danger")],
         [ab("🎛 Control Panel", "5408854183610688918", "success"), ab("💰 Set Rates", "5420155432272438703")],
+        [ab("🛠 Manage Tasks", "6053063247530039664", "primary")],
         [ab("🎁 Bonus & Limits", "6109561463544747928", "success"), ab("🎟 Promo Codes", "5420396762189831222")],
         [ab("🛒 Proxy Stock", "6109561463544747928"), ab("📢 Proof Channel", "6260265754222924781")],
         [ab("💬 Support Link", "5337302974806922068"), ab("📢 Join Channel", "6260265754222924781")],
@@ -876,6 +882,45 @@ def usr_info(uid):
         rows.append([ib("✅ Unban User" if banned else "🚫 Ban User", f"ub_ban:{uid}")])
     return t, {"inline_keyboard": rows}
 
+def tasks_admin_panel():
+    t = "🛠 <b>কাজ ম্যানেজমেন্ট (Manage Tasks)</b>\n━━━━━━━━━━━━━━━━\n"
+    t += "এখান থেকে যেকোনো কাজের <b>নাম পরিবর্তন (Edit Name)</b> এবং <b>Unlimited নতুন কাজ যোগ</b> করতে পারবেন:\n\n"
+    rows = [[ib("➕ নতুন কাজ যোগ করুন (Add Task)", "task_add", "6312260233171312151")]]
+    for k, label in (("tw_task", "Twitter"), ("fb_task", "Facebook"), ("ig_task", "Instagram")):
+        st = "ON" if btn_on(k) else "OFF"
+        rows.append([ib(f"✏️ {btn_label(k)} ({st})", f"czs:{k}")])
+    for i, ct in enumerate(admin_settings.get("custom_tasks", [])):
+        st = "ON" if ct.get("on", True) else "OFF"
+        rows.append([ib(f"📌 {ct['name']} (৳{float(ct.get('rate', 0)):g}) [{st}]", f"ct_v:{i}")])
+    rows.append([ib("🔙 Back", "admin_back", "6109360506319935223")])
+    return t, {"inline_keyboard": rows}
+
+def ct_detail_panel(idx):
+    cts = admin_settings.get("custom_tasks", [])
+    if idx >= len(cts):
+        return tasks_admin_panel()
+    ct = cts[idx]
+    on = ct.get("on", True)
+    t = (f"📌 <b>{html.escape(ct['name'])}</b>\n"
+         f"━━━━━━━━━━━━━━━━\n"
+         f"💰 রেট: <b>৳{float(ct.get('rate', 0)):.2f}</b>\n"
+         f"📝 নির্দেশনা: {html.escape(ct.get('desc', ''))}\n"
+         f"🔘 স্ট্যাটাস: <b>{'ON' if on else 'OFF'}</b>")
+    kb = {"inline_keyboard": [
+        [ib("✏️ নাম পরিবর্তন", f"ct_n:{idx}"), ib("💰 রেট পরিবর্তন", f"ct_r:{idx}")],
+        [ib("📝 নির্দেশনা পরিবর্তন", f"ct_d:{idx}")],
+        [ib("🔴 Turn OFF" if on else "🟢 Turn ON", f"ct_t:{idx}"), ib("🗑 Delete", f"ct_del:{idx}")],
+        [ib("🔙 Back", "admin_tasks")]
+    ]}
+    return t, kb
+
+def find_custom_task_by_text(text):
+    t = (text or "").strip()
+    for i, ct in enumerate(admin_settings.get("custom_tasks", [])):
+        if ct.get("on", True) and t == f"{ct['name']} (৳{float(ct.get('rate', 0)):.2f})":
+            return i, ct
+    return None, None
+
 # --- Task helpers ---
 TASK_PASS = "Razikul@30"
 _U_FIRST = ['rahim', 'karim', 'sajal', 'arif', 'tanvir', 'shakil', 'rony', 'rifat', 'tamim', 'hasan', 'anik', 'joy', 'fahim', 'rubel', 'sumon', 'nabil', 'sakib']
@@ -1167,6 +1212,104 @@ def _handle_message(msg):
         send_message(chat_id, t, reply_markup=kb, auto=False)
         return
 
+    elif state == "admin_ct_add_name":
+        name = text.strip()
+        if not name:
+            send_message(chat_id, "❌ সঠিক নাম লিখুন!", reply_markup=getCancelMenu()); return
+        user_temp_data[chat_id] = {"name": name}
+        user_states[chat_id] = "admin_ct_add_rate"
+        send_message(chat_id, f"💰 <b>{html.escape(name)}</b> কাজের রেট (টাকায়) লিখুন (যেমন: <code>5</code> বা <code>3.50</code>):", reply_markup=getCancelMenu(), auto=False)
+        return
+
+    elif state == "admin_ct_add_rate":
+        try:
+            rate = float(bn2en(text))
+            assert rate >= 0
+        except:
+            send_message(chat_id, "❌ সঠিক সংখ্যা (রেট) লিখুন!", reply_markup=getCancelMenu()); return
+        user_temp_data.setdefault(chat_id, {})["rate"] = rate
+        user_states[chat_id] = "admin_ct_add_desc"
+        send_message(chat_id, "📝 কাজটি কীভাবে করতে হবে তার সংক্ষিপ্ত নির্দেশনা লিখুন:", reply_markup=getCancelMenu(), auto=False)
+        return
+
+    elif state == "admin_ct_add_desc":
+        desc = text.strip()
+        data = user_temp_data.pop(chat_id, {})
+        ct = {"id": uuid.uuid4().hex[:8], "name": data.get("name", "New Task"), "rate": data.get("rate", 0.0), "desc": desc, "on": True}
+        admin_settings.setdefault("custom_tasks", []).append(ct)
+        save_db()
+        user_states[chat_id] = "main"
+        t, kb = tasks_admin_panel()
+        send_message(chat_id, f"{PEM['ok']} নতুন কাজ <b>{html.escape(ct['name'])}</b> সফলভাবে যোগ হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
+        return
+
+    elif state.startswith("admin_ct_edit_name:"):
+        idx = int(state.split(":")[1])
+        cts = admin_settings.get("custom_tasks", [])
+        if idx < len(cts) and text.strip():
+            cts[idx]["name"] = text.strip()
+            save_db()
+        user_states[chat_id] = "main"
+        t, kb = ct_detail_panel(idx)
+        send_message(chat_id, f"{PEM['ok']} কাজের নাম পরিবর্তন হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
+        return
+
+    elif state.startswith("admin_ct_edit_rate:"):
+        idx = int(state.split(":")[1])
+        try:
+            rate = float(bn2en(text))
+            assert rate >= 0
+        except:
+            send_message(chat_id, "❌ সঠিক সংখ্যা (রেট) লিখুন!", reply_markup=getCancelMenu()); return
+        cts = admin_settings.get("custom_tasks", [])
+        if idx < len(cts):
+            cts[idx]["rate"] = rate
+            save_db()
+        user_states[chat_id] = "main"
+        t, kb = ct_detail_panel(idx)
+        send_message(chat_id, f"{PEM['ok']} কাজের রেট পরিবর্তন হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
+        return
+
+    elif state.startswith("admin_ct_edit_desc:"):
+        idx = int(state.split(":")[1])
+        cts = admin_settings.get("custom_tasks", [])
+        if idx < len(cts) and text.strip():
+            cts[idx]["desc"] = text.strip()
+            save_db()
+        user_states[chat_id] = "main"
+        t, kb = ct_detail_panel(idx)
+        send_message(chat_id, f"{PEM['ok']} কাজের নির্দেশনা পরিবর্তন হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
+        return
+
+    elif state == "awaiting_custom_task_proof":
+        task = user_current_task.get(chat_id)
+        if not task:
+            user_states[chat_id] = "main"
+            return
+        proof = text.strip()
+        if len(proof) < 2:
+            send_message(chat_id, "❌ সঠিক প্রুফ বা তথ্য লিখে পাঠান!", reply_markup=getCancelMenu()); return
+        rec = {
+            "id": str(uuid.uuid4())[:8],
+            "userId": chat_id,
+            "username": username,
+            "platform": task["platform"],
+            "providedDetails": proof,
+            "password": "",
+            "status": "pending",
+            "reward": task["reward"],
+            "submittedAt": time.time(),
+            "userSubmission": proof
+        }
+        submissions.append(rec)
+        user_current_task.pop(chat_id, None)
+        user_states[chat_id] = "main"
+        save_db()
+        send_message(chat_id, f"{PEM['wait']} <b>Pending</b>\nআপনার <b>{html.escape(task['platform'])}</b> কাজটি সফলভাবে জমা হয়েছে এবং রিভিউতে রয়েছে।", reply_markup=getMainMenu(chat_id), auto=False)
+        for a in admin_ids():
+            send_message(a, f"🆕 <b>নতুন কাস্টম কাজ জমা পড়েছে!</b>\n📌 কাজ: <b>{html.escape(task['platform'])}</b>\n👤 ইউজার: <code>{chat_id}</code>\n💰 রেট: ৳{task['reward']:g}\n📝 প্রুফ: <code>{html.escape(proof)}</code>", auto=False)
+        return
+
     elif state.startswith("admin_cz_rename:"):
         k = state.split(":", 1)[1]
         new_name = text.strip()
@@ -1368,6 +1511,23 @@ def _handle_message(msg):
     elif is_task(text, "tw_task"): start_task(chat_id, "tw")
     elif is_task(text, "ig_task"): start_task(chat_id, "ig")
     elif is_task(text, "fb_task"): start_task(chat_id, "fb")
+    elif find_custom_task_by_text(text)[1] is not None:
+        _, ct = find_custom_task_by_text(text)
+        lim = int(admin_settings.get("daily_task_limit", 0))
+        if lim > 0 and today_user_tasks(chat_id) >= lim:
+            send_message(chat_id, f"{PEM['warn']} আপনার আজকের কাজের লিমিট ({lim} টি) শেষ! আগামীকাল আবার কাজ করুন।", reply_markup=getMainMenu(chat_id))
+            return
+        user_current_task[chat_id] = {"k": "custom", "platform": ct["name"], "reward": float(ct.get("rate", 0))}
+        user_states[chat_id] = "awaiting_custom_task_proof"
+        txt = (
+            f"📌 <b>{html.escape(ct['name'])}</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━\n"
+            f"💰 রেট: <b>৳{float(ct.get('rate', 0)):.2f}</b>\n\n"
+            f"📝 নির্দেশনা:\n{html.escape(ct.get('desc', ''))}\n"
+            f"━━━━━━━━━━━━━━━━━━━━━\n"
+            f"কাজটি সম্পন্ন করে আপনার <b>প্রুফ / ইউজারনেম / আইডি</b> লিখে নিচে পাঠান:"
+        )
+        send_message(chat_id, txt, reply_markup=getCancelMenu(), auto=False)
     elif is_btn(text, "set2fa"):
         send_message(chat_id, f"{PEM['key']} <b>2FA Key টি দিন:</b>", reply_markup=getCancelMenu())
         user_states[chat_id] = "awaiting_ig_2fa"
@@ -1600,6 +1760,53 @@ def _handle_callback(call):
         send_message(chat_id, "রেট পরিবর্তনের জন্য সিলেক্ট করুন:", reply_markup={"inline_keyboard": kb}); answer_callback(call["id"])
     elif data in ("rate_ig", "rate_fb", "rate_tw"):
         k = data.split("_")[1]; send_message(chat_id, f"নতুন রেট লিখুন ({k.upper()}):"); user_states[chat_id] = f"admin_awaiting_rate_{k}"; answer_callback(call["id"])
+    elif data == "admin_tasks":
+        t, kb = tasks_admin_panel()
+        if msg_id: edit_message(chat_id, msg_id, t, reply_markup=kb)
+        else: send_message(chat_id, t, reply_markup=kb, auto=False)
+        answer_callback(call["id"])
+    elif data == "task_add":
+        user_states[chat_id] = "admin_ct_add_name"
+        send_message(chat_id, "➕ <b>নতুন কাজের নাম লিখুন</b> (যেমন: <code>TikTok Account</code> বা <code>Gmail Create</code>):", reply_markup=getCancelMenu(), auto=False)
+        answer_callback(call["id"])
+    elif data.startswith("ct_v:"):
+        idx = int(data.split(":")[1])
+        t, kb = ct_detail_panel(idx)
+        edit_message(chat_id, msg_id, t, reply_markup=kb)
+        answer_callback(call["id"])
+    elif data.startswith("ct_n:"):
+        idx = int(data.split(":")[1])
+        user_states[chat_id] = f"admin_ct_edit_name:{idx}"
+        send_message(chat_id, "✏️ কাজটির নতুন নাম লিখুন:", reply_markup=getCancelMenu())
+        answer_callback(call["id"])
+    elif data.startswith("ct_r:"):
+        idx = int(data.split(":")[1])
+        user_states[chat_id] = f"admin_ct_edit_rate:{idx}"
+        send_message(chat_id, "💰 কাজটির নতুন রেট (টাকায়) লিখুন:", reply_markup=getCancelMenu())
+        answer_callback(call["id"])
+    elif data.startswith("ct_d:"):
+        idx = int(data.split(":")[1])
+        user_states[chat_id] = f"admin_ct_edit_desc:{idx}"
+        send_message(chat_id, "📝 কাজটির নতুন নির্দেশনা লিখুন:", reply_markup=getCancelMenu())
+        answer_callback(call["id"])
+    elif data.startswith("ct_t:"):
+        idx = int(data.split(":")[1])
+        cts = admin_settings.get("custom_tasks", [])
+        if idx < len(cts):
+            cts[idx]["on"] = not cts[idx].get("on", True)
+            save_db()
+        t, kb = ct_detail_panel(idx)
+        edit_message(chat_id, msg_id, t, reply_markup=kb)
+        answer_callback(call["id"], "আপডেট হয়েছে!")
+    elif data.startswith("ct_del:"):
+        idx = int(data.split(":")[1])
+        cts = admin_settings.get("custom_tasks", [])
+        if idx < len(cts):
+            cts.pop(idx)
+            save_db()
+        t, kb = tasks_admin_panel()
+        edit_message(chat_id, msg_id, t, reply_markup=kb)
+        answer_callback(call["id"], "কাজটি ডিলিট করা হয়েছে!", show_alert=True)
     elif data == "admin_customize": edit_message(chat_id, msg_id, "🎨 <b>Customize</b>", reply_markup=cz_list_kb()); answer_callback(call["id"])
     elif data.startswith("czs:"): t, kb = cz_detail(data[4:]); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"])
     elif data.startswith("czt:"): cz_save(data[4:], on=not btn_on(data[4:])); t, kb = cz_detail(data[4:]); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"])
