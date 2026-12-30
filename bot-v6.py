@@ -11,7 +11,6 @@ import time
 import json
 import os
 import threading
-import hashlib
 try:
     import pyotp
 except ImportError:
@@ -188,65 +187,6 @@ def add_daily_earning(uid, amount):
             u["daily_lb_date"] = bd_today_str()
             u["dailyEarned"] = round(float(u.get("dailyEarned", 0.0)) + float(amount), 2)
 
-def _core_db_dict():
-    return {
-        "users": {str(k): v for k, v in users.items()},
-        "submissions": submissions,
-        "withdrawals": withdrawals,
-        "rates": rates,
-        "admin_settings": admin_settings,
-    }
-
-def build_full_backup_payload():
-    with db_lock:
-        core = _core_db_dict()
-        counts = {
-            "users": len(users),
-            "submissions": len(submissions),
-            "withdrawals": len(withdrawals),
-            "custom_tasks": len(admin_settings.get("custom_tasks", [])),
-            "promo_codes": len(admin_settings.get("promo_codes", {})),
-            "proxy_stock": len(admin_settings.get("proxy_stock", [])),
-        }
-    core_bytes = json.dumps(core, indent=2, ensure_ascii=False).encode("utf-8")
-    envelope = {
-        "schema_version": 2,
-        "exported_at": datetime.now(BD_TZ).strftime("%Y-%m-%d %H:%M:%S %Z"),
-        "sha256": hashlib.sha256(core_bytes).hexdigest(),
-        "counts": counts,
-        **core,
-    }
-    payload = json.dumps(envelope, indent=2, ensure_ascii=False).encode("utf-8")
-    return payload, envelope
-
-def parse_and_validate_backup(raw_bytes):
-    data = json.loads(raw_bytes.decode("utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError("Invalid backup root")
-    for req in ("users", "submissions", "withdrawals", "rates", "admin_settings"):
-        if req not in data:
-            raise ValueError(f"Missing section: {req}")
-    if "sha256" in data and data["sha256"]:
-        core = {
-            "users": data["users"],
-            "submissions": data["submissions"],
-            "withdrawals": data["withdrawals"],
-            "rates": data["rates"],
-            "admin_settings": data["admin_settings"],
-        }
-        calc = hashlib.sha256(json.dumps(core, indent=2, ensure_ascii=False).encode("utf-8")).hexdigest()
-        if calc != data["sha256"]:
-            raise ValueError("Checksum mismatch")
-    return data
-
-def format_backup_caption(env):
-    c = env.get("counts", {})
-    return (
-        f"FULL_BACKUP_v{env.get('schema_version', 1)} | {env.get('exported_at', '')}\n"
-        f"Users: {c.get('users', 0)} | Subs: {c.get('submissions', 0)} | WD: {c.get('withdrawals', 0)} | "
-        f"Tasks: {c.get('custom_tasks', 0)} | Promos: {c.get('promo_codes', 0)} | Proxies: {c.get('proxy_stock', 0)}"
-    )
-
 def push_cloud_backup(force=False):
     global _last_cloud_push
     now = time.time()
@@ -256,12 +196,13 @@ def push_cloud_backup(force=False):
         return
     target = BACKUP_CHANNEL_ID if BACKUP_CHANNEL_ID else ADMIN_ID
     try:
-        payload, env = build_full_backup_payload()
-        fname = f"full_backup_{datetime.now(BD_TZ).strftime('%Y%m%d_%H%M%S')}.json"
+        with db_lock:
+            with open(DB_FILE, "rb") as f:
+                raw_copy = f.read()
         res = tg_session.post(
             f"{BASE_URL}/sendDocument",
-            data={"chat_id": target, "caption": format_backup_caption(env)},
-            files={"document": (fname, io.BytesIO(payload))},
+            data={"chat_id": target, "caption": f"AUTO_BACKUP_{int(now)}"},
+            files={"document": ("database.json", io.BytesIO(raw_copy))},
             timeout=60
         ).json()
         if res.get("ok"):
@@ -280,7 +221,7 @@ def try_restore_from_cloud():
             if fid:
                 raw = get_file_bytes(fid)
                 if raw:
-                    parse_and_validate_backup(raw)
+                    json.loads(raw.decode("utf-8"))
                     with db_lock:
                         with open(DB_FILE, "wb") as f:
                             f.write(raw)
@@ -298,8 +239,8 @@ def load_db():
         for path in (DB_FILE, DB_BACKUP):
             if os.path.exists(path):
                 try:
-                    with open(path, "rb") as f:
-                        data = parse_and_validate_backup(f.read())
+                    with open(path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
                     with db_lock:
                         users = {int(k): v for k, v in data.get("users", {}).items()}
                         submissions = data.get("submissions", [])
@@ -333,18 +274,24 @@ def load_db():
 
 def save_db():
     with db_lock:
-        payload, _ = build_full_backup_payload()
+        data = {
+            "users": {str(k): v for k, v in users.items()},
+            "submissions": submissions,
+            "withdrawals": withdrawals,
+            "rates": rates,
+            "admin_settings": admin_settings
+        }
         tmp_file = DB_FILE + ".tmp"
         try:
-            with open(tmp_file, "wb") as f:
-                f.write(payload)
+            with open(tmp_file, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=4, ensure_ascii=False)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp_file, DB_FILE)
 
             bak_tmp = DB_BACKUP + ".tmp"
-            with open(bak_tmp, "wb") as f:
-                f.write(payload)
+            with open(bak_tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=4, ensure_ascii=False)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(bak_tmp, DB_BACKUP)
@@ -471,15 +418,10 @@ def send_message(chat_id, text, reply_markup=None, parse_mode="HTML", auto=True)
         payload["reply_markup"] = reply_markup
     return api_call("sendMessage", payload)
 
-def send_document(chat_id, document_path, caption=""):
+def send_document(chat_id, document_path):
     try:
         with open(document_path, "rb") as f:
-            return tg_session.post(
-                f"{BASE_URL}/sendDocument",
-                data={"chat_id": chat_id, "caption": caption},
-                files={"document": f},
-                timeout=60
-            ).json()
+            return tg_session.post(f"{BASE_URL}/sendDocument", data={"chat_id": chat_id}, files={"document": f}, timeout=60).json()
     except Exception:
         return {}
 
@@ -1112,6 +1054,7 @@ def wd_admin_detail(k):
 
 # ---- User Search & MANUAL BAN System ----
 def is_banned(uid): return (not is_admin(uid)) and bool(users.get(uid, {}).get("banned"))
+
 def add_strike(uid): return
 
 def usr_find(q):
@@ -1344,24 +1287,16 @@ def _handle_message(msg):
         data = get_file_bytes(msg["document"]["file_id"])
         if data:
             try:
-                env = parse_and_validate_backup(data)
+                json.loads(data.decode("utf-8"))
                 with db_lock:
                     with open(DB_FILE, "wb") as f: f.write(data)
                     with open(DB_BACKUP, "wb") as f: f.write(data)
                 load_db()
                 user_states[chat_id] = "main"
-                c = env.get("counts", {})
-                send_message(
-                    chat_id,
-                    f"{PEM['ok']} <b>A-to-Z Backup সফলভাবে রিস্টোর হয়েছে!</b>\n"
-                    f"👥 ইউজার: <b>{len(users)}</b> | 📝 কাজ: <b>{len(submissions)}</b> | 💸 WD: <b>{len(withdrawals)}</b>\n"
-                    f"📌 কাস্টম টাস্ক: <b>{c.get('custom_tasks', 0)}</b> | 🎟 প্রোমো: <b>{c.get('promo_codes', 0)}</b>",
-                    reply_markup=getMainMenu(chat_id),
-                    auto=False
-                )
+                send_message(chat_id, f"{PEM['ok']} <b>Database সফলভাবে রিস্টোর হয়েছে!</b>\nমোট ইউজার: <b>{len(users)} জন</b>\nমোট কাজ: <b>{len(submissions)} টি</b>", reply_markup=getMainMenu(chat_id), auto=False)
                 return
             except Exception as e:
-                send_message(chat_id, f"{PEM['no']} ভুল বা নষ্ট ব্যাকআপ ফাইল: {e}", reply_markup=getCancelMenu()); return
+                send_message(chat_id, f"{PEM['no']} ভুল বা নষ্ট JSON ফাইল: {e}", reply_markup=getCancelMenu()); return
         send_message(chat_id, f"{PEM['no']} ফাইল ডাউনলোড করা যায়নি।", reply_markup=getCancelMenu()); return
 
     if state.startswith("admin_link_add:"):
@@ -2019,12 +1954,8 @@ def _handle_callback(call):
         if msg_id: edit_message(chat_id, msg_id, t, reply_markup=kb)
         else: send_message(chat_id, t, reply_markup=kb, auto=False)
         answer_callback(call["id"], "রিসেট!", show_alert=True)
-    elif data == "admin_download_db":
-        payload, env = build_full_backup_payload()
-        fname = f"full_backup_{datetime.now(BD_TZ).strftime('%Y%m%d_%H%M%S')}.json"
-        send_document_bytes(chat_id, payload, fname, format_backup_caption(env))
-        answer_callback(call["id"])
-    elif data == "admin_upload_db": send_message(chat_id, "full_backup / database.json পাঠান:"); user_states[chat_id] = "admin_awaiting_db"; answer_callback(call["id"])
+    elif data == "admin_download_db": send_document(chat_id, DB_FILE); answer_callback(call["id"])
+    elif data == "admin_upload_db": send_message(chat_id, "database.json পাঠান:"); user_states[chat_id] = "admin_awaiting_db"; answer_callback(call["id"])
     elif data == "owner_manage_admins":
         if str(chat_id) != str(ADMIN_ID): answer_callback(call["id"], "শুধুমাত্র মেইন অ্যাডমিন!", show_alert=True); return
         t, kb = admin_manage_panel()
@@ -2048,9 +1979,7 @@ def _handle_callback(call):
 def auto_backup_check():
     now = time.time()
     if now - admin_settings.get("last_backup", 0) >= 86400 and os.path.exists(DB_FILE):
-        payload, env = build_full_backup_payload()
-        fname = f"full_backup_{datetime.now(BD_TZ).strftime('%Y%m%d_%H%M%S')}.json"
-        send_document_bytes(ADMIN_ID, payload, fname, format_backup_caption(env))
+        send_document(ADMIN_ID, DB_FILE)
         admin_settings["last_backup"] = now; save_db()
     push_cloud_backup()
 
