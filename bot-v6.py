@@ -244,7 +244,6 @@ def save_db():
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_file, DB_FILE)
-        # Keep an automatic local backup copy so restarts never lose data
         bak_tmp = DB_BACKUP + ".tmp"
         with open(bak_tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=4)
@@ -302,7 +301,6 @@ def init_user(chat_id, username, first_name, referrer_id=None):
             "last_bonus": 0, "strikes": 0, "banned": False
         }
         save_db()
-        # নতুন ইউজার জয়েন করলেই অ্যাডমিনকে UID সহ নোটিফিকেশন পাঠাবে
         uname = f"@{username}" if username else "N/A"
         for a in admin_ids():
             send_message(a, (
@@ -500,7 +498,6 @@ def getMainMenu(chat_id=None):
     if chat_id is not None and chat_id in ADMIN_MODE and is_admin(chat_id):
         return getAdminReplyMenu(chat_id)
     
-    # Admin থেকে OFF করা বাটনগুলো হোম পেজে দেখাবে না
     flat = []
     for k in MAIN_KEYS:
         if not btn_on(k):
@@ -540,7 +537,6 @@ def getFbActionMenu(): return {"keyboard": [[B("send_uid")], [B("cancel")] + ([B
 def getDoneMenu(): return {"keyboard": [[B("done")], [B("cancel")]], "resize_keyboard": True}
 def getCancelMenu(): return {"keyboard": [[B("cancel")]], "resize_keyboard": True}
 
-# Safe inline button (style ছাড়া যাতে সব টেলিগ্রাম ভার্সনে বাটন ক্লিক কাজ করে)
 def ib(text, cb, icon=None, style="primary"):
     d = {"text": text, "callback_data": cb}
     if icon:
@@ -611,6 +607,13 @@ def admin_dispatch(chat_id, text):
 
 # ---- Control Panel ----
 CP = {"fb": ("Facebook Cookies", "FB Cookies"), "ig": ("Instagram 2FA", "Instagram 2FA"), "tw": ("Twitter 2FA+Cook", "Twitter 2FA+Cook")}
+
+def _u_label(uid):
+    u = users.get(uid, {})
+    uname = u.get("username")
+    fname = str(u.get("first_name") or "User").strip()
+    return (f"@{uname}" if uname else "No Username"), fname
+
 def cp_home_kb():
     return {"inline_keyboard": [
         [ib("✖️ Twitter 2FA+Cook", "cp:tw", em_premium("tw"))],
@@ -619,7 +622,8 @@ def cp_home_kb():
 
 def cp_kb(p):
     return {"inline_keyboard": [
-        [ib("📥 Download Pending", f"cp_dl:{p}", "5352721946054268944")],
+        [ib("📥 Download Pending (All)", f"cp_dl:{p}", "5352721946054268944")],
+        [ib("👤 Pending by User (আলাদা ফাইল ও রিপোর্ট)", f"cp_u:{p}", "5352861489541714456")],
         [ib("✅ Approve (File/ID)", f"cp_ap:{p}", "6336942465328616971"), ib("❌ Reject (File/ID)", f"cp_rj:{p}", "6052869226677410910")],
         [ib("⚡ Approve ALL", f"cp_ap_all:{p}", "6336942465328616971"), ib("🗑 Reject ALL", f"cp_rj_all:{p}", "6052869226677410910")],
         [ib("🔙 Back", "admin_cp", "6109360506319935223")]]}
@@ -630,31 +634,65 @@ def sub_ident(s):
 
 def pending_subs(p): return [s for s in submissions if s.get("status") == "pending" and s.get("platform") == CP[p][1]]
 
-def build_pending_sheet(p, subs):
-    head = ["UID", "Password", "Cookies"] if p == "fb" else (["Username", "Password", "2FA Key", "Cookies"] if p == "tw" else ["Username", "Password", "2FA Key"])
+def build_pending_sheet(p, subs, file_prefix=None):
+    if p == "fb":
+        head = ["Telegram Username", "User Name", "User ID", "UID", "Password", "Cookies"]
+    elif p == "tw":
+        head = ["Telegram Username", "User Name", "User ID", "Username", "Password", "2FA Key", "Cookies"]
+    else:
+        head = ["Telegram Username", "User Name", "User ID", "Username", "Password", "2FA Key"]
+
+    subs_sorted = sorted(subs, key=lambda x: str(x.get("userId", "")))
     rows = []
-    for s_ in subs:
-        if p == "fb": rows.append([sub_ident(s_), s_.get("password", TASK_PASS), s_.get("cookies", "")])
-        elif p == "tw": rows.append([sub_ident(s_), s_.get("password", TASK_PASS), s_.get("key", ""), s_.get("cookies", "")])
-        else: rows.append([sub_ident(s_), s_.get("password", TASK_PASS), s_.get("key", "")])
-    name = f"{CP[p][0]}_Pending"
+    for s_ in subs_sorted:
+        uid = s_.get("userId")
+        tg_un, tg_fn = _u_label(uid)
+        if p == "fb":
+            rows.append([tg_un, tg_fn, uid, sub_ident(s_), s_.get("password", TASK_PASS), s_.get("cookies", "")])
+        elif p == "tw":
+            rows.append([tg_un, tg_fn, uid, sub_ident(s_), s_.get("password", TASK_PASS), s_.get("key", ""), s_.get("cookies", "")])
+        else:
+            rows.append([tg_un, tg_fn, uid, sub_ident(s_), s_.get("password", TASK_PASS), s_.get("key", "")])
+
+    name = file_prefix or f"{CP[p][0]}_Pending"
     if openpyxl:
-        wb = openpyxl.Workbook(); ws = wb.active; ws.title = name[:31]; ws.append(head)
-        for r in rows: ws.append(r)
-        bio = io.BytesIO(); wb.save(bio); return bio.getvalue(), name + ".xlsx"
-    bio = io.StringIO(); w = csv.writer(bio); w.writerow(head); w.writerows(rows)
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = name[:31]
+        ws.append(head)
+        for r in rows:
+            ws.append(r)
+        bio = io.BytesIO()
+        wb.save(bio)
+        return bio.getvalue(), name + ".xlsx"
+    bio = io.StringIO()
+    w = csv.writer(bio)
+    w.writerow(head)
+    w.writerows(rows)
     return ("\ufeff" + bio.getvalue()).encode("utf-8"), name + ".csv"
 
 def build_result_sheet(p, action, done):
     ok = action == "accept"
-    head = ["UID" if p == "fb" else "Username", "User ID", "Status", "Reward (BDT)"]
-    rows = [[i, u, "Approved" if ok else "Rejected", f"{r:g}" if ok else "-"] for i, u, r in done]
+    head = ["Telegram Username", "User Name", "User ID", "UID" if p == "fb" else "Username", "Status", "Reward (BDT)"]
+    rows = []
+    for i, u, r in done:
+        tg_un, tg_fn = _u_label(u)
+        rows.append([tg_un, tg_fn, u, i, "Approved" if ok else "Rejected", f"{r:g}" if ok else "-"])
     name = f"{CP[p][0]}_{'Approved' if ok else 'Rejected'}_Report"
     if openpyxl:
-        wb = openpyxl.Workbook(); ws = wb.active; ws.title = ("Approved" if ok else "Rejected"); ws.append(head)
-        for r in rows: ws.append(r)
-        bio = io.BytesIO(); wb.save(bio); return bio.getvalue(), name + ".xlsx"
-    bio = io.StringIO(); w = csv.writer(bio); w.writerow(head); w.writerows(rows)
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = ("Approved" if ok else "Rejected")
+        ws.append(head)
+        for r in rows:
+            ws.append(r)
+        bio = io.BytesIO()
+        wb.save(bio)
+        return bio.getvalue(), name + ".xlsx"
+    bio = io.StringIO()
+    w = csv.writer(bio)
+    w.writerow(head)
+    w.writerows(rows)
     return ("\ufeff" + bio.getvalue()).encode("utf-8"), name + ".csv"
 
 def sheet_rows(data, filename=""):
@@ -942,7 +980,6 @@ def wd_admin_detail(k):
 def is_banned(uid): return (not is_admin(uid)) and bool(users.get(uid, {}).get("banned"))
 
 def add_strike(uid):
-    # অটো-ব্যান সম্পূর্ণ বন্ধ করা হয়েছে (শুধু ম্যানুয়াল ব্যান কাজ করবে)
     return
 
 def usr_find(q):
@@ -1179,7 +1216,6 @@ def _handle_message(msg):
         user_current_task.pop(chat_id, None); user_states[chat_id] = "main"
         send_message(chat_id, "আপনাকে প্রধান মেনুতে ফিরিয়ে আনা হয়েছে!", reply_markup=getMainMenu(chat_id)); return
 
-    # Support Link / Join Channel Admin States (FIXED)
     if state == "admin_awaiting_db" and "document" in msg:
         data = get_file_bytes(msg["document"]["file_id"])
         if data:
@@ -1242,7 +1278,6 @@ def _handle_message(msg):
         t, kb = link_detail(kind, idx)
         send_message(chat_id, f"{PEM['ok']} লিংক আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False); return
 
-    # User States (Promo / Admin Inputs / Tasks)
     if state == "awaiting_promo":
         if not admin_settings.get("promo_on", True):
             send_message(chat_id, f"{PEM['warn']} প্রোমো কোড সিস্টেমটি বর্তমানে বন্ধ আছে।", reply_markup=getMainMenu(chat_id))
@@ -1542,6 +1577,20 @@ def _handle_message(msg):
             send_document_bytes(chat_id, d, f, f"{CP[p][0]}_ALL_Rejected_{len(done)}")
         return
 
+    elif state.startswith("admin_rj_user_reason:"):
+        _, p, uid_str = state.split(":")
+        uid = int(uid_str)
+        reason = "" if text.strip().lower() == "skip" else text.strip()
+        u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
+        done = apply_review(p, "reject", u_subs, reason=reason)
+        user_states[chat_id] = "main"
+        tg_un, tg_fn = _u_label(uid)
+        send_message(chat_id, f"{PEM['no']} <b>{html.escape(tg_fn)} ({tg_un})</b> এর <b>{len(done)} টি</b> কাজ রিজেক্ট/রিপোর্ট করা হয়েছে!", reply_markup=getMainMenu(chat_id), auto=False)
+        if done:
+            d, f = build_result_sheet(p, "reject", done)
+            send_document_bytes(chat_id, d, f, f"{CP[p][0]}_Rejected_{uid}")
+        return
+
     elif state.startswith("admin_awaiting_cp:"):
         act, p = state.split(":")[1], state.split(":")[2]
         data = get_file_bytes(msg["document"]["file_id"]) if "document" in msg else None
@@ -1752,7 +1801,6 @@ def _handle_callback(call):
 
     if not is_admin(chat_id): answer_callback(call["id"], "Not authorized.", show_alert=True); return
 
-    # Support Link & Join Channel Handlers (FIXED)
     if data in ("admin_support", "admin_channel"):
         kind = "sp" if data == "admin_support" else "ch"
         t, kb = link_menu(kind)
@@ -1795,7 +1843,6 @@ def _handle_callback(call):
         edit_message(chat_id, msg_id, t, reply_markup=kb)
         answer_callback(call["id"], "ডিলিট করা হয়েছে!", show_alert=True)
 
-    # Admin New Features (ON/OFF Controls)
     elif data == "admin_maint":
         admin_settings["maintenance"] = not admin_settings.get("maintenance", False); save_db()
         st = "ON (বট সাময়িকভাবে বন্ধ)" if admin_settings["maintenance"] else "OFF (বট চালু আছে)"
@@ -1859,7 +1906,6 @@ def _handle_callback(call):
     elif data == "admin_proof":
         send_message(chat_id, "পেমেন্ট প্রুফ চ্যানেলের @username পাঠান:", reply_markup=getCancelMenu()); user_states[chat_id] = "admin_awaiting_proof_ch"; answer_callback(call["id"])
 
-    # Standard Admin Callbacks (Manual User Ban / Balance)
     elif data == "admin_usersearch":
         send_message(chat_id, "ইউজারের ID বা @username পাঠান:", reply_markup=getCancelMenu())
         user_states[chat_id] = "admin_awaiting_usersearch"; answer_callback(call["id"])
@@ -1894,7 +1940,6 @@ def _handle_callback(call):
             user_states[chat_id] = f"admin_ub_amt:{mode}:{uid}"
             answer_callback(call["id"])
 
-    # Status with ALL User UIDs
     elif data == "admin_users":
         total_bal = sum(u.get("balance", 0) for u in users.values())
         header = (
@@ -1932,6 +1977,90 @@ def _handle_callback(call):
         p = data.split(":")[1]; subs = pending_subs(p)
         if not subs: answer_callback(call["id"], "No pending!", show_alert=True); return
         d, f = build_pending_sheet(p, subs); send_document_bytes(chat_id, d, f, f"{CP[p][0]} pending"); answer_callback(call["id"])
+
+    elif data.startswith("cp_u:"):
+        p = data.split(":")[1]
+        pend = pending_subs(p)
+        if not pend:
+            answer_callback(call["id"], "কোনো পেন্ডিং কাজ নেই!", show_alert=True)
+            return
+        counts = {}
+        for s_ in pend:
+            uid = s_["userId"]
+            counts[uid] = counts.get(uid, 0) + 1
+        rows = []
+        for uid, cnt in counts.items():
+            tg_un, tg_fn = _u_label(uid)
+            label = f"{tg_fn} ({tg_un}) — {cnt} টি" if tg_un != "No Username" else f"{tg_fn} [{uid}] — {cnt} টি"
+            rows.append([ib(label[:60], f"cp_udl:{p}:{uid}", "5352861489541714456")])
+        rows.append([ib("🔙 Back", f"cp:{p}", "6109360506319935223")])
+        edit_message(chat_id, msg_id, f"👤 <b>{CP[p][0]} — ইউজার অনুযায়ী পেন্ডিং ফাইল:</b>\nযেকোনো ইউজারের নামে চাপ দিয়ে তার ফাইল ডাউনলোড, অ্যাপ্রুভ অথবা রিপোর্ট (রিজেক্ট) করুন:", reply_markup={"inline_keyboard": rows})
+        answer_callback(call["id"])
+
+    elif data.startswith("cp_udl:"):
+        _, p, uid_str = data.split(":")
+        uid = int(uid_str)
+        u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
+        if not u_subs:
+            answer_callback(call["id"], "এই ইউজারের আর কোনো পেন্ডিং কাজ নেই!", show_alert=True)
+            return
+        tg_un, tg_fn = _u_label(uid)
+        kb = {"inline_keyboard": [
+            [ib("📥 Download File (শুধু এই ইউজার)", f"cp_ufile:{p}:{uid}", "5352721946054268944")],
+            [ib("✅ Approve ALL", f"cp_uap:{p}:{uid}", "6336942465328616971"), ib("❌ Reject ALL (Report)", f"cp_urj:{p}:{uid}", "6052869226677410910")],
+            [ib("🔙 Back", f"cp_u:{p}", "6109360506319935223")]
+        ]}
+        txt = (
+            f"👤 <b>ইউজার:</b> {html.escape(tg_fn)} ({tg_un})\n"
+            f"🆔 <b>User ID:</b> <code>{uid}</code>\n"
+            f"📌 <b>কাজ:</b> {CP[p][0]}\n"
+            f"⏳ <b>মোট পেন্ডিং:</b> {len(u_subs)} টি\n\n"
+            f"নিচে থেকে ফাইল ডাউনলোড, অ্যাপ্রুভ অথবা রিপোর্ট (রিজেক্ট) করুন:"
+        )
+        edit_message(chat_id, msg_id, txt, reply_markup=kb)
+        answer_callback(call["id"])
+
+    elif data.startswith("cp_ufile:"):
+        _, p, uid_str = data.split(":")
+        uid = int(uid_str)
+        u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
+        if not u_subs:
+            answer_callback(call["id"], "এই ইউজারের কোনো পেন্ডিং কাজ নেই!", show_alert=True)
+            return
+        tg_un, tg_fn = _u_label(uid)
+        safe_name = re.sub(r"[^A-Za-z0-9_]", "", tg_un if tg_un != "No Username" else str(uid))
+        d, f = build_pending_sheet(p, u_subs, file_prefix=f"{CP[p][0]}_{safe_name}_Pending")
+        send_document_bytes(chat_id, d, f, f"👤 {tg_fn} ({tg_un}) | ID: {uid} | মোট: {len(u_subs)} টি")
+        answer_callback(call["id"], "ফাইল পাঠানো হয়েছে!")
+
+    elif data.startswith("cp_uap:"):
+        _, p, uid_str = data.split(":")
+        uid = int(uid_str)
+        u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
+        if not u_subs:
+            answer_callback(call["id"], "এই ইউজারের কোনো পেন্ডিং কাজ নেই!", show_alert=True)
+            return
+        done = apply_review(p, "accept", u_subs)
+        tg_un, tg_fn = _u_label(uid)
+        send_message(chat_id, f"{PEM['ok']} <b>{html.escape(tg_fn)} ({tg_un})</b> এর <b>{len(done)} টি</b> {CP[p][0]} কাজ অ্যাপ্রুভ করা হয়েছে!", auto=False)
+        if done:
+            d, f = build_result_sheet(p, "accept", done)
+            send_document_bytes(chat_id, d, f, f"{CP[p][0]}_Approved_{uid}")
+        edit_message(chat_id, msg_id, f"✅ অ্যাপ্রুভ সম্পন্ন ({len(done)} টি)।", reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]})
+        answer_callback(call["id"], "অ্যাপ্রুভ সফল!")
+
+    elif data.startswith("cp_urj:"):
+        _, p, uid_str = data.split(":")
+        uid = int(uid_str)
+        u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
+        if not u_subs:
+            answer_callback(call["id"], "এই ইউজারের কোনো পেন্ডিং কাজ নেই!", show_alert=True)
+            return
+        tg_un, tg_fn = _u_label(uid)
+        user_states[chat_id] = f"admin_rj_user_reason:{p}:{uid}"
+        send_message(chat_id, f"📝 <b>{html.escape(tg_fn)} ({tg_un})</b> এর <b>{len(u_subs)} টি</b> কাজ রিজেক্ট/রিপোর্ট করার <b>কারণ</b> লিখে পাঠান (কারণ না দিতে চাইলে <code>skip</code> লিখুন):", reply_markup=getCancelMenu(), auto=False)
+        answer_callback(call["id"])
+
     elif data.startswith("cp_ap_all:"):
         p = data.split(":")[1]
         pend = pending_subs(p)
@@ -2142,7 +2271,8 @@ def main():
     while True:
         try:
             auto_backup_check()
-            updates = api_call(f"getUpdates?timeout=50&offset={offset}")
+            url = f"getUpdates?timeout=50" if offset is None else f"getUpdates?timeout=50&offset={offset}"
+            updates = api_call(url)
             if updates and "result" in updates:
                 for update in updates["result"]:
                     uid = update["update_id"]
