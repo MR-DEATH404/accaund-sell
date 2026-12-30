@@ -1363,7 +1363,7 @@ def _handle_message(msg):
         send_message(chat_id, f"{PEM['ok']} চার্জ <b>{ch}</b> সেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
         return
 
-    elif state.startswith("admin_cz_emoji:"):' 
+    elif state.startswith("admin_cz_emoji:"):
         k = state.split(":", 1)[1]
         eid = text.strip()
         if eid.lower() in ("none", "off", "0", "remove"):
