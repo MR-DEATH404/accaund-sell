@@ -48,6 +48,7 @@ except Exception:
 # ==========================================
 # Configuration
 # ==========================================
+# নিরাপত্তা সতর্কতা: @BotFather থেকে নতুন টোকেন নিয়ে Environment Variable "TOKEN" এ সেভ করুন
 TOKEN = os.environ.get("TOKEN", "9016422567:AAHhM90CCZeYlqP8lIaPPRtM7MGowN6SveQ")  # <-- আপনার বট টোকেন
 ADMIN_ID = int(os.environ.get("ADMIN_ID", 5644709171))                            # <-- আপনার অ্যাডমিন আইডি
 
@@ -320,7 +321,7 @@ def init_user(chat_id, username, first_name, referrer_id=None):
 def api_call(method, payload=None):
     url = f"{BASE_URL}/{method}"
     try:
-        res = tg_session.post(url, json=payload, timeout=60) if payload else tg_session.get(url, timeout=60)
+        res = tg_session.post(url, json=payload, timeout=60) if payload is not None else tg_session.get(url, timeout=60)
         return res.json()
     except Exception:
         return {}
@@ -715,8 +716,9 @@ def sheet_tokens(rows):
             c = str(cell).strip().lower()
             if c:
                 toks.add(c)
-                for part in re.split(r"[\s,;|:/\\"'()\[\]{}<>=]+", c):
-                    if part: toks.add(part)
+                for part in re.split(r'[\s,;|:/\\"\'()\[\]{}<>=]+', c):
+                    if part:
+                        toks.add(part)
     return toks
 
 def apply_review(p, action, matched, reason=""):
@@ -2269,8 +2271,10 @@ def main():
     while True:
         try:
             auto_backup_check()
-            url = f"getUpdates?timeout=50" if offset is None else f"getUpdates?timeout=50&offset={offset}"
-            updates = api_call(url)
+            params = {"timeout": 30}
+            if offset is not None:
+                params["offset"] = offset
+            updates = api_call("getUpdates", params)
             if updates and "result" in updates:
                 for update in updates["result"]:
                     uid = update["update_id"]
@@ -2280,10 +2284,13 @@ def main():
                     processed_updates.add(uid)
                     if len(processed_updates) > 500:
                         processed_updates.clear()
-                    if "message" in update: _handle_message(update["message"])
-                    elif "callback_query" in update: _handle_callback(update["callback_query"])
+                    if "message" in update:
+                        _handle_message(update["message"])
+                    elif "callback_query" in update:
+                        _handle_callback(update["callback_query"])
         except Exception as e:
-            print("Error:", e); time.sleep(2)
+            print("Error:", e)
+            time.sleep(2)
 
 if __name__ == "__main__":
     main()
