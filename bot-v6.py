@@ -25,7 +25,6 @@ DB_FILE = "bot_accounts.db"
 def init_db():
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
-    # পেন্ডিং অ্যাকাউন্ট টেবিল
     c.execute("""
         CREATE TABLE IF NOT EXISTS accounts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,7 +33,7 @@ def init_db():
             username TEXT,
             task_type TEXT,
             account_data TEXT,
-            status TEXT DEFAULT 'pending' -- pending, approved, rejected
+            status TEXT DEFAULT 'pending'
         )
     """)
     conn.commit()
@@ -126,15 +125,10 @@ def build_user_panel_text_and_kb(user_id: int, task_type: str):
     total = len(accounts)
 
     text = (
-        f"👤 **ইউজার:** {user_name} (@{username})
-"
-        f"🆔 **User ID:** `{user_id}`
-"
-        f"📌 **কাজ:** {task_type}
-"
-        f"⏳ **মোট পেন্ডিং:** {total} টি
-
-"
+        f"👤 **ইউজার:** {user_name} (@{username})\n"
+        f"🆔 **User ID:** `{user_id}`\n"
+        f"📌 **কাজ:** {task_type}\n"
+        f"⏳ **মোট পেন্ডিং:** {total} টি\n\n"
         f"👇 নিচে থেকে ফাইল ডাউনলোড, একটি করে রিভিউ, মাল্টি-সিলেক্ট অথবা একসাথে অ্যাপ্রুভ/রিজেক্ট করুন:"
     )
 
@@ -189,8 +183,7 @@ async def show_pending_list(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         btn_text = f"👤 {uname} ({ttype}) - {count}টি"
         keyboard.append([InlineKeyboardButton(btn_text, callback_data=f"open|{uid}|{ttype}")])
 
-    msg = "📋 **পেন্ডিং ইউজার লিস্ট:**
-যার অ্যাকাউন্ট দেখতে চান তার ওপর ক্লিক করুন:"
+    msg = "📋 **পেন্ডিং ইউজার লিস্ট:**\nযার অ্যাকাউন্ট দেখতে চান তার ওপর ক্লিক করুন:"
     if is_command:
         await update.message.reply_text(msg, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
     else:
@@ -219,7 +212,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif action == "open":
         user_id = int(parts[1])
         task_type = parts[2]
-        # মাল্টি-সিলেক্ট সেশন রিসেট করা
         context.user_data.pop(f"sel_{user_id}_{task_type}", None)
 
         text, kb = build_user_panel_text_and_kb(user_id, task_type)
@@ -241,17 +233,14 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         file_lines = [acc[4] for acc in accounts]
-        file_content = "
-".join(file_lines).encode("utf-8")
+        file_content = "\n".join(file_lines).encode("utf-8")
         bio = BytesIO(file_content)
         bio.name = f"{user_id}_{task_type.replace(' ', '_')}.txt"
 
         await context.bot.send_document(
             chat_id=query.message.chat_id,
             document=bio,
-            caption=f"📥 User ID: `{user_id}`
-কাজ: {task_type}
-মোট: {len(accounts)} টি অ্যাকাউন্ট",
+            caption=f"📥 User ID: `{user_id}`\nকাজ: {task_type}\nমোট: {len(accounts)} টি অ্যাকাউন্ট",
             parse_mode="Markdown",
         )
 
@@ -278,17 +267,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         total = len(accounts)
 
         text = (
-            f"🔍 **একটি একটি করে রিভিউ ({index + 1}/{total})**
-"
-            f"👤 ইউজার: {uname} (@{uhandle})
-"
-            f"🆔 অ্যাকাউন্ট ID: `{acc_id}`
-"
-            f"📌 কাজ: {ttype}
-
-"
-            f"📄 **অ্যাকাউন্ট ডিটেইলস:**
-"
+            f"🔍 **একটি একটি করে রিভিউ ({index + 1}/{total})**\n"
+            f"👤 ইউজার: {uname} (@{uhandle})\n"
+            f"🆔 অ্যাকাউন্ট ID: `{acc_id}`\n"
+            f"📌 কাজ: {ttype}\n\n"
+            f"📄 **অ্যাকাউন্ট ডিটেইলস:**\n"
             f"`{acc_data}`"
         )
 
@@ -322,7 +305,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         status_msg = "✅ Approved!" if new_status == "approved" else "❌ Rejected (Reported)!"
         await query.answer(f"অ্যাকাউন্ট ID {acc_id}: {status_msg}", show_alert=False)
 
-        # ইউজারকে নোটিফিকেশন পাঠাতে পারেন (ঐচ্ছিক)
         try:
             await context.bot.send_message(
                 chat_id=user_id,
@@ -332,7 +314,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception:
             pass
 
-        # পরবর্তী অ্যাকাউন্ট দেখানো
         accounts = get_user_pending_accounts(user_id, task_type)
         if not accounts:
             await query.edit_message_text(
@@ -348,17 +329,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         total = len(accounts)
 
         text = (
-            f"🔍 **একটি একটি করে রিভিউ ({index + 1}/{total})**
-"
-            f"👤 ইউজার: {uname} (@{uhandle})
-"
-            f"🆔 অ্যাকাউন্ট ID: `{acc_id_next}`
-"
-            f"📌 কাজ: {ttype}
-
-"
-            f"📄 **অ্যাকাউন্ট ডিটেইলস:**
-"
+            f"🔍 **একটি একটি করে রিভিউ ({index + 1}/{total})**\n"
+            f"👤 ইউজার: {uname} (@{uhandle})\n"
+            f"🆔 অ্যাকাউন্ট ID: `{acc_id_next}`\n"
+            f"📌 কাজ: {ttype}\n\n"
+            f"📄 **অ্যাকাউন্ট ডিটেইলস:**\n"
             f"`{acc_data}`"
         )
 
@@ -384,7 +359,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif action == "sel":
         user_id = int(parts[1])
         task_type = parts[2]
-        toggle_acc_id = int(parts[3])  # 0 হলে শুধু লিস্ট দেখাবে, নাহলে টগল করবে
+        toggle_acc_id = int(parts[3])
 
         sel_key = f"sel_{user_id}_{task_type}"
         selected_ids = context.user_data.get(sel_key, set())
@@ -405,14 +380,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         text = (
-            f"☑️ **সিলেক্ট করে রিজেক্ট / অ্যাপ্রুভ**
-"
-            f"ইউজার ID: `{user_id}` | কাজ: {task_type}
-
-"
+            f"☑️ **সিলেক্ট করে রিজেক্ট / অ্যাপ্রুভ**\n"
+            f"ইউজার ID: `{user_id}` | কাজ: {task_type}\n\n"
             f"যে অ্যাকাউন্টগুলো **Reject (Report)** করতে চান সেগুলোর ওপর ক্লিক করে `❌` সিলেক্ট করুন। "
-            f"তারপর নিচের **Submit** বাটনে ক্লিক করুন।
-"
+            f"তারপর নিচের **Submit** বাটনে ক্লিক করুন।\n"
             f"*(সিলেক্ট করা: {len(selected_ids)} টি)*"
         )
 
@@ -457,15 +428,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.pop(sel_key, None)
 
         summary = (
-            f"✅ **সাবমিট সম্পন্ন হয়েছে!**
-
-"
-            f"👤 User ID: `{user_id}`
-"
-            f"📌 কাজ: {task_type}
-"
-            f"✔️ Approved: {app_count} টি
-"
+            f"✅ **সাবমিট সম্পন্ন হয়েছে!**\n\n"
+            f"👤 User ID: `{user_id}`\n"
+            f"📌 কাজ: {task_type}\n"
+            f"✔️ Approved: {app_count} টি\n"
             f"❌ Rejected (Report): {rej_count} টি"
         )
         await query.edit_message_text(
@@ -478,10 +444,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await context.bot.send_message(
                 chat_id=user_id,
                 text=(
-                    f"📊 **আপনার কাজের রিপোর্ট ({task_type}):**
-"
-                    f"✅ Approved: {app_count} টি
-"
+                    f"📊 **আপনার কাজের রিপোর্ট ({task_type}):**\n"
+                    f"✅ Approved: {app_count} টি\n"
                     f"❌ Rejected: {rej_count} টি"
                 ),
                 parse_mode="Markdown",
@@ -515,7 +479,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ==================== মেইন ফাংশন ====================
 def main():
     init_db()
-    seed_demo_data()  # টেস্ট করার জন্য ৩টি ডেমো অ্যাকাউন্ট যুক্ত করবে
+    seed_demo_data()
 
     app = Application.builder().token(BOT_TOKEN).build()
 
