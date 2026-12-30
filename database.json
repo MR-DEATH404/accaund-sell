@@ -1,0 +1,65 @@
+{
+    "users": {
+        "5644709171": {
+            "id": 5644709171,
+            "username": "Jahidul_islam1",
+            "first_name": "Md Jahidul",
+            "balance": 0.0,
+            "totalEarned": 0.0,
+            "joinedAt": 1798614516.2239673,
+            "referredBy": null,
+            "referralBonusPaid": false,
+            "lang": "bn",
+            "last_bonus": 0,
+            "strikes": 0,
+            "banned": false
+        }
+    },
+    "submissions": [],
+    "withdrawals": [],
+    "rates": {
+        "ig_2fa": 3.0,
+        "fb_cookies": 4.5,
+        "tw_2fa_cook": 5.7
+    },
+    "admin_settings": {
+        "supportUrl": "",
+        "wd": {},
+        "newUserGuide": {
+            "type": "text",
+            "text": "\u0995\u09c0\u09ad\u09be\u09ac\u09c7 \u0995\u09be\u099c \u0995\u09b0\u09ac\u09c7\u09a8 \u09a4\u09be \u099c\u09be\u09a8\u09a4\u09c7 \u0986\u09ae\u09be\u09a6\u09c7\u09b0 \u0997\u09be\u0987\u09a1 \u09aa\u09dc\u09c1\u09a8\u0964"
+        },
+        "igGuide": {
+            "type": "text",
+            "text": "Instagram \u098f\u09b0 \u0995\u09be\u099c \u0995\u09b0\u09be\u09b0 \u09a8\u09bf\u09df\u09ae \u098f\u0996\u09be\u09a8\u09c7 \u09a5\u09be\u0995\u09ac\u09c7\u0964"
+        },
+        "fbGuide": {
+            "type": "text",
+            "text": "Facebook \u098f\u09b0 \u0995\u09be\u099c \u0995\u09b0\u09be\u09b0 \u09a8\u09bf\u09df\u09ae \u098f\u0996\u09be\u09a8\u09c7 \u09a5\u09be\u0995\u09ac\u09c7\u0964"
+        },
+        "twGuide": {
+            "type": "text",
+            "text": "Twitter \u098f\u09b0 \u0995\u09be\u099c \u0995\u09b0\u09be\u09b0 \u09a8\u09bf\u09df\u09ae \u098f\u0996\u09be\u09a8\u09c7 \u09a5\u09be\u0995\u09ac\u09c7\u0964"
+        },
+        "referralTasksRequired": 5,
+        "referralBonusAmount": 10.0,
+        "refFixOn": true,
+        "refPctOn": false,
+        "refPct": 10.0,
+        "join_channels": [],
+        "support_links": [],
+        "buttons": {},
+        "passwords": {},
+        "maintenance": false,
+        "daily_bonus": 1.0,
+        "daily_bonus_on": true,
+        "daily_task_limit": 0,
+        "proof_channel": "",
+        "proxy_price": 10.0,
+        "proxy_stock": [],
+        "promo_codes": {},
+        "promo_on": true,
+        "last_backup": 0,
+        "custom_tasks": []
+    }
+}
