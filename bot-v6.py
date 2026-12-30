@@ -924,28 +924,62 @@ def cz_save(k, **kw):
     admin_settings.setdefault("buttons", {}).setdefault(k, {}).update(kw); save_db()
 
 # ==============================================================================
-# WITHDRAW & AUTO PAYMENT PROOF
+# WITHDRAW & AUTO PAYMENT PROOF (Unified Format for All Methods)
 # ==============================================================================
-WD_M = {"bkash": ("bKash", "bKash", "bd"), "nagad": ("Nagad", "Nagad", "bd"), "rocket": ("Rocket", "Rocket", "rocket"),
-        "binance": ("Binance", "Binance", "any"), "upay": ("Upay", "Upay", "bd")}
-WD_PROMPT = {"bkash": "আপনার বিকাশ নাম্বার দেন।", "nagad": "আপনার নগদ নাম্বার দেন।",
-             "rocket": "আপনার রকেট ১২ ডিজিটের নাম্বার দেন।", "binance": "আপনার Binance Pay ID / USDT অ্যাড্রেস দেন।",
-             "upay": "আপনার উপায় নাম্বার দেন।"}
-WD_EMOJI = {"bkash": "6237975191784266396", "nagad": "6235336389647407554", "rocket": "6235655011796261649",
-            "binance": "6237610939902858402", "upay": "6205972007482300169"}
-WD_LABEL_RE = re.compile(r"^[^\w]*(" + "|".join([v[0] for v in WD_M.values()]) + r")\s*->")
+USD_RATE = 133.0
+
+WD_M = {
+    "bkash": ("bKash", "bKash", "bd"),
+    "nagad": ("Nagad", "Nagad", "bd"),
+    "rocket": ("Rocket", "Rocket", "rocket"),
+    "upay": ("Upay", "Upay", "bd"),
+    "binance": ("USDT (BEP-20)", "USDT (BEP-20)", "any"),
+    "recharge": ("মোবাইল রিচার্জ", "মোবাইল রিচার্জ", "bd"),
+}
+
+WD_PROMPT = {
+    "bkash": "আপনার বিকাশ (Personal) নাম্বার দিন:",
+    "nagad": "আপনার নগদ (Personal) নাম্বার দিন:",
+    "rocket": "আপনার রকেট ১২ ডিজিটের নাম্বার দিন:",
+    "upay": "আপনার উপায় নাম্বার দিন:",
+    "binance": "আপনার USDT (BEP-20) ওয়ালেট এড্রেস দিন:",
+    "recharge": "আপনার ১১ ডিজিটের মোবাইল রিচার্জ নাম্বার দিন:",
+}
+
+WD_EMOJI = {
+    "bkash": "6237975191784266396",
+    "nagad": "6235336389647407554",
+    "rocket": "6235655011796261649",
+    "upay": "6205972007482300169",
+    "binance": "6237610939902858402",
+    "recharge": "6111799373434197692",
+}
+
+WD_LABEL_RE = re.compile(r"^[^\w]*(" + "|".join([re.escape(v[0]) for v in WD_M.values()]) + r")\s*->")
 
 def wd_cfg(m): return (admin_settings.get("wd") or {}).get(m, {})
 def wd_emoji(m): return str(wd_cfg(m).get("emoji") or WD_EMOJI.get(m) or "6111799373434197692")
 def wd_em(m): return f'<tg-emoji emoji-id="{wd_emoji(m)}">💸</tg-emoji>'
 def wd_on(m): return wd_cfg(m).get("on", True) is not False
+
 def wd_min(m):
-    try: return float(wd_cfg(m).get("min", 50))
-    except: return 50.0
-def wd_charge_raw(m): return str(wd_cfg(m).get("charge", "0")).strip() or "0"
+    default_min = 0.25 * USD_RATE if m == "binance" else (20.0 if m == "recharge" else 50.0)
+    try: return float(wd_cfg(m).get("min", default_min))
+    except: return default_min
+
+def wd_charge_raw(m):
+    if m == "binance":
+        return str(wd_cfg(m).get("charge", f"{0.03 * USD_RATE}")).strip()
+    return str(wd_cfg(m).get("charge", "0")).strip() or "0"
+
 def wd_charge_calc(m, amount):
+    if m == "binance":
+        cfg_charge = admin_settings.get("wd", {}).get("binance", {}).get("charge")
+        if cfg_charge is None:
+            return round(0.03 * USD_RATE, 2)
     raw = wd_charge_raw(m)
     return round(amount * float(raw[:-1]) / 100.0 if raw.endswith("%") else float(raw), 2)
+
 def wd_method_from_text(text):
     m_ = WD_LABEL_RE.match((text or "").strip())
     if not m_: return None
@@ -954,62 +988,166 @@ def wd_method_from_text(text):
     return None
 
 def wd_menu_kb():
-    rows = [[{"text": f"{v[0]} -> Min: {wd_min(k):g}৳ (Fee: {wd_charge_raw(k)})", "icon_custom_emoji_id": wd_emoji(k), "style": "primary" if i % 2 == 0 else "success"}]
-            for i, (k, v) in enumerate(WD_M.items()) if wd_on(k)]
-    if not rows: return None
-    rows.append([B("back")]); return {"keyboard": rows, "resize_keyboard": True}
+    rows = []
+    for i, (k, v) in enumerate(WD_M.items()):
+        if not wd_on(k):
+            continue
+        style = "success" if i % 2 == 0 else "primary"
+        if k == "binance":
+            min_usd = wd_min(k) / USD_RATE
+            fee_usd = wd_charge_calc(k, wd_min(k)) / USD_RATE
+            lbl = f"{v[0]} -> সর্বনিম্ন: {min_usd:.2f}$ (-{fee_usd:.2f}$)"
+        else:
+            raw_fee = wd_charge_raw(k)
+            fee_part = f" (-{raw_fee}৳)" if raw_fee not in ("0", "0.0", "0%") else ""
+            lbl = f"{v[0]} -> সর্বনিম্ন: {wd_min(k):g}৳{fee_part}"
+        rows.append([{"text": lbl, "icon_custom_emoji_id": wd_emoji(k), "style": style}])
+    if not rows:
+        return None
+    rows.append([B("back")])
+    return {"keyboard": rows, "resize_keyboard": True}
 
 def wd_show_menu(chat_id):
     kb = wd_menu_kb()
-    if not kb: send_message(chat_id, f"{PEM['warn']} বর্তমানে সকল উইথড্র মাধ্যম বন্ধ আছে।", reply_markup=getMainMenu(chat_id)); return
+    if not kb:
+        send_message(chat_id, f"{PEM['warn']} বর্তমানে সকল উইথড্র মাধ্যম বন্ধ আছে।", reply_markup=getMainMenu(chat_id))
+        return
     send_message(chat_id, f"{PEM['view']} <b>টাকা তোলার মাধ্যম সিলেক্ট করুন:</b>", reply_markup=kb)
 
 def wd_select(chat_id, m):
-    if users[chat_id]["balance"] < wd_min(m):
-        send_message(chat_id, f"{PEM['no']} পর্যাপ্ত ব্যালেন্স নেই। মিনিমাম উইথড্র {wd_min(m):g}৳", reply_markup=getMainMenu(chat_id)); return
-    send_message(chat_id, f"{wd_em(m)} কত টাকা উইথড্র করতে চান এমাউন্ট দেন:", reply_markup=getCancelMenu())
+    if m not in WD_M:
+        return
+    bal = float(users.get(chat_id, {}).get("balance", 0.0))
+    if bal < wd_min(m):
+        min_txt = f"{wd_min(m)/USD_RATE:.2f}$" if m == "binance" else f"{wd_min(m):g}৳"
+        send_message(chat_id, f"{PEM['no']} পর্যাপ্ত ব্যালেন্স নেই। মিনিমাম উইথড্র {min_txt}", reply_markup=getMainMenu(chat_id))
+        return
+    if m == "binance":
+        send_message(chat_id, f"{wd_em(m)} কত ডলার ($ USDT) উইথড্র করতে চান অ্যামাউন্ট দেন (যেমন: 1.45):", reply_markup=getCancelMenu())
+    else:
+        send_message(chat_id, f"{wd_em(m)} কত টাকা (৳) উইথড্র করতে চান অ্যামাউন্ট দেন:", reply_markup=getCancelMenu())
     user_states[chat_id] = f"wd_amount:{m}"
 
 def wd_state(chat_id, state, text):
     if state.startswith("wd_amount:"):
         m = state.split(":")[1]
-        try: amount = float(bn2en(text)); assert amount > 0
-        except: send_message(chat_id, f"{PEM['warn']} সঠিক টাকার পরিমাণ লিখুন।", reply_markup=getCancelMenu()); return True
-        if amount > users[chat_id]["balance"]:
-            send_message(chat_id, f"{PEM['no']} পর্যাপ্ত ব্যালেন্স নেই।", reply_markup=getMainMenu(chat_id)); user_states[chat_id] = "main"; return True
-        if amount < wd_min(m):
-            send_message(chat_id, f"{PEM['no']} সর্বনিম্ন {wd_min(m):g}৳ উইথড্র করতে হবে।", reply_markup=getMainMenu(chat_id)); user_states[chat_id] = "main"; return True
-        send_message(chat_id, f"{wd_em(m)} " + WD_PROMPT[m], reply_markup=getCancelMenu())
-        user_states[chat_id] = f"wd_number:{m}:{amount}"; return True
+        if m not in WD_M:
+            user_states[chat_id] = "main"
+            return True
+        try:
+            raw_amt = float(bn2en(text))
+            assert raw_amt > 0
+        except:
+            send_message(chat_id, f"{PEM['warn']} সঠিক পরিমাণ লিখুন।", reply_markup=getCancelMenu())
+            return True
+
+        amount_bdt = raw_amt * USD_RATE if m == "binance" else raw_amt
+        bal = float(users.get(chat_id, {}).get("balance", 0.0))
+        if amount_bdt > bal:
+            send_message(chat_id, f"{PEM['no']} পর্যাপ্ত ব্যালেন্স নেই।", reply_markup=getMainMenu(chat_id))
+            user_states[chat_id] = "main"
+            return True
+        if amount_bdt < wd_min(m):
+            send_message(chat_id, f"{PEM['no']} সর্বনিম্ন উইথড্র সীমা পূরণ হয়নি।", reply_markup=getMainMenu(chat_id))
+            user_states[chat_id] = "main"
+            return True
+
+        send_message(chat_id, f"{wd_em(m)} {WD_PROMPT[m]}", reply_markup=getCancelMenu())
+        user_states[chat_id] = f"wd_number:{m}:{amount_bdt}"
+        return True
+
     if state.startswith("wd_number:"):
-        _, m, amt = state.split(":"); amount = float(amt); acc = text.strip()
+        _, m, amt = state.split(":")
+        if m not in WD_M:
+            user_states[chat_id] = "main"
+            return True
+        amount = float(amt)
+        acc = text.strip()
         charge = wd_charge_calc(m, amount)
+        net = round(amount - charge, 2)
         with db_lock:
-            users[chat_id]["balance"] -= amount
-            users[chat_id]["pendingWithdraw"] = users[chat_id].get("pendingWithdraw", 0) + amount
-            w = {"id": uuid.uuid4().hex[:13], "userId": chat_id, "method": m, "account": acc, "amount": amount,
-                 "charge": charge, "net": round(amount - charge, 2), "status": "pending", "time": time.strftime("%Y-%m-%d %H:%M:%S"), "notif": []}
+            u = users.get(chat_id)
+            if not u or float(u.get("balance", 0.0)) < amount:
+                user_states[chat_id] = "main"
+                send_message(chat_id, f"{PEM['no']} পর্যাপ্ত ব্যালেন্স নেই।", reply_markup=getMainMenu(chat_id))
+                return True
+            u["balance"] = round(float(u.get("balance", 0.0)) - amount, 2)
+            u["pendingWithdraw"] = float(u.get("pendingWithdraw", 0.0)) + amount
+            w = {
+                "id": uuid.uuid4().hex[:13],
+                "userId": chat_id,
+                "method": m,
+                "account": acc,
+                "amount": amount,
+                "charge": charge,
+                "net": net,
+                "status": "pending",
+                "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "notif": [],
+            }
             withdrawals.append(w)
-        save_db(); user_states[chat_id] = "main"
-        send_message(chat_id, f"{PEM['wait']} <b>উইথড্র রিকোয়েস্ট পেন্ডিং!</b>\nমেথড: {WD_M[m][0]}\nএমাউন্ট: ৳{amount:g}\nপাবেন: ৳{w['net']:g}", reply_markup=getMainMenu(chat_id))
+        save_db()
+        user_states[chat_id] = "main"
+
+        m_title = WD_M[m][0]
+        if m == "binance":
+            amt_usd = amount / USD_RATE
+            fee_usd = charge / USD_RATE
+            net_usd = net / USD_RATE
+            msg_txt = (
+                f"💸 <b>আপনার উইথড্র রিকোয়েস্ট সফল হয়েছে!</b>\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"📥 মেথড: <b>{m_title}</b>\n"
+                f"📱 ওয়ালেট: <code>{html.escape(acc)}</code>\n"
+                f"💰 পরিমাণ: <b>${amt_usd:.4f}</b> (ব্যালেন্স থেকে কাটা: {amount:.2f}৳)\n"
+                f"💸 ফি: <b>${fee_usd:.4f}</b>\n"
+                f"✅ আপনি পাবেন: <b>${net_usd:.4f}</b>\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"⏳ অ্যাডমিন প্যানেলে এটি পাঠানো হয়েছে!"
+            )
+        else:
+            acc_label = "নাম্বার"
+            msg_txt = (
+                f"💸 <b>আপনার উইথড্র রিকোয়েস্ট সফল হয়েছে!</b>\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"📥 মেথড: <b>{m_title}</b>\n"
+                f"📱 {acc_label}: <code>{html.escape(acc)}</code>\n"
+                f"💰 পরিমাণ: <b>{amount:g}৳</b> (ব্যালেন্স থেকে কাটা: {amount:g}৳)\n"
+                f"💸 ফি: <b>{charge:g}৳</b>\n"
+                f"✅ আপনি পাবেন: <b>{net:g}৳</b>\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"⏳ অ্যাডমিন প্যানেলে এটি পাঠানো হয়েছে!"
+            )
+
+        send_message(chat_id, msg_txt, reply_markup=getMainMenu(chat_id), auto=False)
+
         for a in admin_ids():
             res = send_message(a, wd_details(w), reply_markup=wd_kb(w))
             try: w["notif"].append([a, res["result"]["message_id"]])
             except: pass
-        save_db(); return True
+        save_db()
+        return True
     return False
 
 def wd_details(w, status="pending"):
     u = users.get(w["userId"], {}); nm = html.escape(str(u.get("first_name") or "User"))
+    m = w.get("method", "bkash")
+    m_info = WD_M.get(m, (m, m, "any"))
+    if m == "binance":
+        amt_txt = f"${w['amount']/USD_RATE:.4f} (৳{w['amount']:g})"
+        net_txt = f"${w['net']/USD_RATE:.4f}"
+    else:
+        amt_txt = f"৳{w['amount']:g}"
+        net_txt = f"৳{w['net']:g}"
     return (f"{PEM['wait']} <b>Withdraw Request ({status.upper()})</b>\n────────────────\n"
             f"{PEM['user']} User: {nm} (<code>{w['userId']}</code>)\n"
-            f"{wd_em(w['method'])} {WD_M[w['method']][1]}: <code>{html.escape(w['account'])}</code>\n"
-            f"{PEM['wd']} Amount: <b>৳{w['amount']:g}</b> | Payable: <b>৳{w['net']:g}</b>\nDate: {w['time']}")
+            f"{wd_em(m)} {m_info[1]}: <code>{html.escape(w['account'])}</code>\n"
+            f"{PEM['wd']} Amount: <b>{amt_txt}</b> | Payable: <b>{net_txt}</b>\nDate: {w['time']}")
 
 def wd_pending_list():
     pend = [w for w in withdrawals if w["status"] == "pending"]
     if not pend: return f"{PEM['ok']} No pending withdraw requests.", None
-    rows = [[ib(f"{WD_M[w['method']][1]} ৳{w['amount']:g} • {w['userId']}", f"wv:{w['id']}", wd_emoji(w["method"]))] for w in pend[:50]]
+    rows = [[ib(f"{WD_M.get(w['method'], (w['method'],))[0]} ৳{w['amount']:g} • {w['userId']}", f"wv:{w['id']}", wd_emoji(w["method"]))] for w in pend[:50]]
     return f"{PEM['wait']} <b>Pending Withdraw ({len(pend)})</b>", {"inline_keyboard": rows}
 
 def wd_kb(w, back=False):
@@ -1019,20 +1157,26 @@ def wd_kb(w, back=False):
 
 def wd_process(w, ok):
     uid = w["userId"]; w["status"] = "approved" if ok else "rejected"; u = users.get(uid)
+    m = w.get("method", "bkash")
+    m_name = WD_M.get(m, (m,))[0]
     if u:
         u["pendingWithdraw"] = max(0.0, u.get("pendingWithdraw", 0) - w["amount"])
         if ok: u["totalWithdrawn"] = u.get("totalWithdrawn", 0) + w["amount"]
         else: u["balance"] += w["amount"]
     save_db()
     if ok:
-        send_message(uid, f"{PEM['ok']} <b>পেমেন্ট সফল হয়েছে!</b>\nআপনার {w['amount']:g}৳ ({WD_M[w['method']][0]}) পেমেন্ট পাঠানো হয়েছে।")
+        if m == "binance":
+            amt_disp = f"${w['amount']/USD_RATE:.4f} (৳{w['amount']:g})"
+        else:
+            amt_disp = f"{w['amount']:g}৳"
+        send_message(uid, f"{PEM['ok']} <b>পেমেন্ট সফল হয়েছে!</b>\nআপনার {amt_disp} ({m_name}) পেমেন্ট পাঠানো হয়েছে।")
         pch = admin_settings.get("proof_channel", "")
         if pch:
             masked_name = (str((u or {}).get("first_name") or "User")[:3] + "***")
             proof = (f"✅ <b>PAYMENT SUCCESSFUL</b>\n━━━━━━━━━━━━━━━━\n"
                      f"👤 ইউজার: <b>{html.escape(masked_name)}</b>\n"
-                     f"💳 মেথড: <b>{WD_M[w['method']][0]}</b>\n"
-                     f"💰 এমাউন্ট: <b>৳{w['amount']:g}</b>\n"
+                     f"💳 মেথড: <b>{m_name}</b>\n"
+                     f"💰 এমাউন্ট: <b>{amt_disp}</b>\n"
                      f"🤖 বট: @{bot_username}\n━━━━━━━━━━━━━━━━")
             send_message(pch, proof)
     else:
