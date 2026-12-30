@@ -619,8 +619,9 @@ def cp_home_kb():
 
 def cp_kb(p):
     return {"inline_keyboard": [
-        [ib("📥 Download", f"cp_dl:{p}", "5352721946054268944")],
-        [ib("✅ Approve", f"cp_ap:{p}", "6336942465328616971"), ib("❌ Reject", f"cp_rj:{p}", "6052869226677410910")],
+        [ib("📥 Download Pending", f"cp_dl:{p}", "5352721946054268944")],
+        [ib("✅ Approve (File/ID)", f"cp_ap:{p}", "6336942465328616971"), ib("❌ Reject (File/ID)", f"cp_rj:{p}", "6052869226677410910")],
+        [ib("⚡ Approve ALL", f"cp_ap_all:{p}", "6336942465328616971"), ib("🗑 Reject ALL", f"cp_rj_all:{p}", "6052869226677410910")],
         [ib("🔙 Back", "admin_cp", "6109360506319935223")]]}
 
 def sub_ident(s):
@@ -682,7 +683,7 @@ def sheet_tokens(rows):
                     if part: toks.add(part)
     return toks
 
-def apply_review(p, action, matched):
+def apply_review(p, action, matched, reason=""):
     ok = action == "accept"; name, em = TASK_NAME[p], PEM[p]; done, totals, pct_list = [], {}, []
     for s_ in matched:
         ident, uid = sub_ident(s_), s_["userId"]
@@ -696,16 +697,28 @@ def apply_review(p, action, matched):
                 pct_list.append((rid, round(s_["reward"] * float(admin_settings.get("refPct", 0)) / 100.0, 2), name, ident))
             usd_val = f"${(s_['reward'] / 133.0):.3f}"
             short_name = "Twitter 2FA" if p == "tw" else name
-            send_message(uid, f"{PEM['party']} আপনার একটি {em} {short_name} কাজের পেমেন্ট ({s_['reward']:.2f} টাকা | {usd_val}) সফলভাবে ব্যালেন্সে যুক্ত হয়েছে {PEM['bal']}", auto=False)
+            cur_bal = users.get(uid, {}).get("balance", 0.0)
+            send_message(uid, (
+                f"{PEM['party']} আপনার একটি {em} {short_name} কাজ (<code>{ident}</code>) <b>অ্যাপ্রুভ</b> হয়েছে!\n"
+                f"{PEM['bal']} যুক্ত হয়েছে: <b>{s_['reward']:.2f} ৳ ({usd_val})</b>\n"
+                f"💼 নতুন ব্যালেন্স: <b>{cur_bal:.2f} ৳</b>"
+            ), auto=False)
         else:
-            s_["status"] = "rejected"; done.append((ident, uid, 0))
+            s_["status"] = "rejected"
+            if reason:
+                s_["reject_reason"] = reason
+            done.append((ident, uid, 0))
             short_name = "Twitter 2FA" if p == "tw" else name
-            send_message(uid, f"{PEM['no']} আপনার একটি {em} {short_name} কাজ ({ident}) বাতিল/রিজেক্ট করা হয়েছে।", auto=False)
+            reason_txt = f"\n📝 কারণ: <b>{html.escape(reason)}</b>" if reason else ""
+            send_message(uid, (
+                f"{PEM['no']} আপনার একটি {em} {short_name} কাজ (<code>{ident}</code>) <b>রিজেক্ট</b> করা হয়েছে।{reason_txt}\n"
+                f"কোনো ভুল মনে হলে সাপোর্টে জানান।"
+            ), auto=False)
         totals[uid] = totals.get(uid, 0) + 1; time.sleep(0.03)
     save_db()
     for uid, n in totals.items():
         if ok: ref_try_pay(uid)
-        send_message(uid, f"{PEM['ok'] if ok else PEM['no']} Total {'Approved' if ok else 'Rejected'} {n}")
+        send_message(uid, f"{PEM['ok'] if ok else PEM['no']} Total {'Approved' if ok else 'Rejected'}: <b>{n} টি</b>", auto=False)
     for rid, amt, tname, ident in pct_list:
         if amt > 0 and rid in users:
             users[rid]["balance"] += amt; users[rid]["totalEarned"] += amt; users[rid]["refEarned"] = users[rid].get("refEarned", 0) + amt
@@ -1517,6 +1530,18 @@ def _handle_message(msg):
         save_db(); user_states[chat_id] = "main"
         send_message(chat_id, f"{PEM['ok']} সম্পন্ন!", reply_markup=getMainMenu(chat_id)); return
 
+    elif state.startswith("admin_rj_all_reason:"):
+        p = state.split(":")[1]
+        reason = "" if text.strip().lower() == "skip" else text.strip()
+        pend = pending_subs(p)
+        done = apply_review(p, "reject", pend, reason=reason)
+        user_states[chat_id] = "main"
+        send_message(chat_id, f"{PEM['no']} <b>{CP[p][0]} — সব রিজেক্ট সম্পন্ন: {len(done)} টি!</b>", reply_markup=getMainMenu(chat_id), auto=False)
+        if done:
+            d, f = build_result_sheet(p, "reject", done)
+            send_document_bytes(chat_id, d, f, f"{CP[p][0]}_ALL_Rejected_{len(done)}")
+        return
+
     elif state.startswith("admin_awaiting_cp:"):
         act, p = state.split(":")[1], state.split(":")[2]
         data = get_file_bytes(msg["document"]["file_id"]) if "document" in msg else None
@@ -1618,7 +1643,8 @@ def _handle_message(msg):
                f"{PEM['ok']} সম্পন্ন কাজ: <b>{cnt('approved')} টি</b>\n"
                f"{PEM['wait']} রিভিউতে আছে: <b>{cnt('pending')} টি</b>")
         wb = B("work_inline", chat_id=chat_id); wb["callback_data"] = "bal_work"
-        send_message(chat_id, txt, reply_markup={"inline_keyboard": [[wb]]})
+        hb = ib("📜 আমার কাজের হিস্ট্রি", "my_history", "5408854183610688918")
+        send_message(chat_id, txt, reply_markup={"inline_keyboard": [[wb], [hb]]})
     elif is_btn(text, "withdraw"): wd_show_menu(chat_id)
     elif wd_method_from_text(text): wd_select(chat_id, wd_method_from_text(text))
     elif is_btn(text, "referrals"):
@@ -1699,6 +1725,22 @@ def _handle_callback(call):
 
     if data == "bal_work":
         send_message(chat_id, "✏️ <b>যেকোনো একটি কাজ সিলেক্ট করুন:</b>", reply_markup=getWorkMenu()); answer_callback(call["id"]); return
+
+    if data == "my_history":
+        u_subs = [x for x in submissions if x["userId"] == chat_id][-15:]
+        if not u_subs:
+            send_message(chat_id, "📜 আপনার এখনো কোনো কাজের হিস্ট্রি নেই।", reply_markup=getMainMenu(chat_id))
+            answer_callback(call["id"]); return
+        msg_h = "📜 <b>আপনার সর্বশেষ কাজের হিস্ট্রি (সর্বোচ্চ ১৫টি):</b>\n━━━━━━━━━━━━━━━━\n"
+        for s_ in reversed(u_subs):
+            st = s_.get("status", "pending")
+            ico = "✅" if st == "approved" else ("❌" if st == "rejected" else "⏳")
+            ident = html.escape(sub_ident(s_) or s_.get("id", ""))
+            plat = html.escape(s_.get("platform", ""))
+            r_txt = f" — <i>{html.escape(s_['reject_reason'])}</i>" if st == "rejected" and s_.get("reject_reason") else ""
+            msg_h += f"{ico} <b>{plat}</b> | <code>{ident}</code> | ৳{s_.get('reward', 0):g}{r_txt}\n"
+        send_message(chat_id, msg_h, auto=False)
+        answer_callback(call["id"]); return
     if data == "check_sub":
         if check_force_sub(chat_id): delete_message(chat_id, msg_id); send_message(chat_id, "✅ Verified!", reply_markup=getMainMenu(chat_id))
         else: answer_callback(call["id"], "Join first!", show_alert=True)
@@ -1890,6 +1932,27 @@ def _handle_callback(call):
         p = data.split(":")[1]; subs = pending_subs(p)
         if not subs: answer_callback(call["id"], "No pending!", show_alert=True); return
         d, f = build_pending_sheet(p, subs); send_document_bytes(chat_id, d, f, f"{CP[p][0]} pending"); answer_callback(call["id"])
+    elif data.startswith("cp_ap_all:"):
+        p = data.split(":")[1]
+        pend = pending_subs(p)
+        if not pend:
+            answer_callback(call["id"], "কোনো পেন্ডিং কাজ নেই!", show_alert=True); return
+        done = apply_review(p, "accept", pend)
+        send_message(chat_id, f"{PEM['ok']} <b>{CP[p][0]} — সব অ্যাপ্রুভ সম্পন্ন: {len(done)} টি!</b>", reply_markup=getMainMenu(chat_id), auto=False)
+        if done:
+            d, f = build_result_sheet(p, "accept", done)
+            send_document_bytes(chat_id, d, f, f"{CP[p][0]}_ALL_Approved_{len(done)}")
+        answer_callback(call["id"], "Done!")
+
+    elif data.startswith("cp_rj_all:"):
+        p = data.split(":")[1]
+        pend = pending_subs(p)
+        if not pend:
+            answer_callback(call["id"], "কোনো পেন্ডিং কাজ নেই!", show_alert=True); return
+        user_states[chat_id] = f"admin_rj_all_reason:{p}"
+        send_message(chat_id, f"📝 <b>{CP[p][0]}</b> এর সবগুলো ({len(pend)} টি) কাজ রিজেক্ট করার <b>কারণ</b> লিখে পাঠান (কারণ না দিতে চাইলে <code>skip</code> লিখুন):", reply_markup=getCancelMenu(), auto=False)
+        answer_callback(call["id"])
+
     elif data.startswith(("cp_ap:", "cp_rj:")):
         p = data.split(":")[1]; act = "accept" if data.startswith("cp_ap") else "reject"
         user_states[chat_id] = f"admin_awaiting_cp:{act}:{p}"; send_message(chat_id, "ফাইল বা আইডি পাঠান:", reply_markup=getCancelMenu()); answer_callback(call["id"])
