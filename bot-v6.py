@@ -1442,7 +1442,8 @@ def _handle_message(msg):
             send_message(chat_id, f"{PEM['no']} এই 2FA Key টি ইতিমধ্যে পেন্ডিং আছে!", reply_markup=getCancelMenu()); return
         task["key"] = key
         if task.get("k") == "tw":
-            send_message(chat_id, f"{PEM['cookie']} <b>2FA Key গৃহীত!</b>\nএখন আপনার টুইটার একাউন্টের <b>Cookies</b> পেস্ট করে পাঠান:", reply_markup=getCancelMenu())
+            live, nxt = totp_codes(key)
+            send_message(chat_id, f"{PEM['key']} <b>2FA Key গৃহীত!</b>\nকোড ১: <code>{live}</code>\nকোড ২: <code>{nxt}</code>\n\n{PEM['cookie']} এখন আপনার টুইটার একাউন্টের <b>Cookies</b> পেস্ট করে পাঠান:", reply_markup=getCancelMenu())
             user_states[chat_id] = "awaiting_tw_cookies"; return
         live, nxt = totp_codes(key)
         send_message(chat_id, f"{PEM['key']} কোড ১: <code>{live}</code>\nকোড ২: <code>{nxt}</code>\n\nসাবমিট করতে <b>{btn_label('done')}</b> বাটনে চাপ দিন।", reply_markup=getDoneMenu())
