@@ -2081,9 +2081,9 @@ def _handle_callback(call):
         ident = sub_ident(s_)
         pw = s_.get("password", "")
         if p == "tw":
-            extra = f"\n🔐 2FA: <code>{html.escape(s_.get('key', ''))}</code>\n🍪 Cookies: <code>{html.escape(str(s_.get('cookies', ''))[:200])}</code>"
+            extra = f"\n🔐 2FA: <code>{html.escape(s_.get('key', ''))}</code>\n🍪 Cookies: <code>{html.escape(str(s_.get('cookies', ''))[:3500])}</code>"
         elif p == "fb":
-            extra = f"\n🍪 Cookies: <code>{html.escape(str(s_.get('cookies', ''))[:200])}</code>"
+            extra = f"\n🍪 Cookies: <code>{html.escape(str(s_.get('cookies', ''))[:3500])}</code>"
         else:
             extra = f"\n🔐 2FA: <code>{html.escape(s_.get('key', ''))}</code>"
 
