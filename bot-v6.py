@@ -1443,7 +1443,9 @@ def _handle_message(msg):
         task["key"] = key
         if task.get("k") == "tw":
             live, nxt = totp_codes(key)
-            send_message(chat_id, f"{PEM['key']} <b>2FA Key গৃহীত!</b>\nকোড ১: <code>{live}</code>\nকোড ২: <code>{nxt}</code>\n\n{PEM['cookie']} এখন আপনার টুইটার একাউন্টের <b>Cookies</b> পেস্ট করে পাঠান:", reply_markup=getCancelMenu())
+            copy_kb = {"inline_keyboard": [[{"text": f"📋 {live}", "copy_text": {"text": str(live)}}]]}
+            send_message(chat_id, f"{PEM['ok']} <b>2FA ঠিক আছে! নিচের বাটনে চাপ দিয়ে কোডটি কপি করুন:</b>", reply_markup=copy_kb, auto=False)
+            send_message(chat_id, f"{PEM['ok']} <b>নিচে আপনার Twitter অ্যাকাউন্টের কুকিজ পেস্ট করুন ⬇</b>", reply_markup=getCancelMenu(), auto=False)
             user_states[chat_id] = "awaiting_tw_cookies"; return
         live, nxt = totp_codes(key)
         send_message(chat_id, f"{PEM['key']} কোড ১: <code>{live}</code>\nকোড ২: <code>{nxt}</code>\n\nসাবমিট করতে <b>{btn_label('done')}</b> বাটনে চাপ দিন।", reply_markup=getDoneMenu())
