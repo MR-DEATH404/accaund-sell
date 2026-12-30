@@ -2073,6 +2073,9 @@ def _handle_callback(call):
             edit_message(chat_id, msg_id, "✅ এই ইউজারের সব পেন্ডিং অ্যাকাউন্ট রিভিউ শেষ হয়েছে!", reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]})
             answer_callback(call["id"]); return
 
+        draft_key = f"draft_{p}_{uid}"
+        drafts = user_temp_data.setdefault(chat_id, {}).setdefault(draft_key, {})
+
         idx = max(0, min(idx, len(u_subs) - 1))
         s_ = u_subs[idx]
         ident = sub_ident(s_)
@@ -2084,16 +2087,29 @@ def _handle_callback(call):
         else:
             extra = f"\n🔐 2FA: <code>{html.escape(s_.get('key', ''))}</code>"
 
+        cur_mark = drafts.get(s_["id"])
+        if cur_mark == "accept":
+            mark_txt = "✅ মার্ক করা: <b>Approve</b> (এখনো Pending)"
+        elif cur_mark == "reject":
+            mark_txt = "❌ মার্ক করা: <b>Reject</b> (এখনো Pending)"
+        else:
+            mark_txt = "⏳ স্ট্যাটাস: <b>Pending (মার্ক করা হয়নি)</b>"
+
+        app_cnt = sum(1 for v in drafts.values() if v == "accept")
+        rej_cnt = sum(1 for v in drafts.values() if v == "reject")
+
         txt = (
             f"🔍 <b>একটি একটি করে রিভিউ ({idx + 1}/{len(u_subs)})</b>\n"
             f"━━━━━━━━━━━━━━━━\n"
             f"🆔 ID: <code>{s_['id']}</code>\n"
             f"👤 {'UID' if p == 'fb' else 'Username'}: <code>{html.escape(ident)}</code>\n"
-            f"🔑 Password: <code>{html.escape(pw)}</code>{extra}"
+            f"🔑 Password: <code>{html.escape(pw)}</code>{extra}\n\n"
+            f"{mark_txt}\n"
+            f"<i>মোট মার্ক: ✅ {app_cnt} টি | ❌ {rej_cnt} টি</i>"
         )
         rows = [[
-            ib("✅ Approve", f"cp_uact:{p}:{uid}:{s_['id']}:accept:{idx}", "6336942465328616971"),
-            ib("❌ Reject", f"cp_uact:{p}:{uid}:{s_['id']}:reject:{idx}", "6052869226677410910"),
+            ib("✅ Approve মার্ক", f"cp_uact:{p}:{uid}:{s_['id']}:accept:{idx}", "6336942465328616971"),
+            ib("❌ Reject মার্ক", f"cp_uact:{p}:{uid}:{s_['id']}:reject:{idx}", "6052869226677410910"),
         ]]
         nav = []
         if idx > 0:
@@ -2102,6 +2118,8 @@ def _handle_callback(call):
             nav.append(ib("পরেরটি ➡️", f"cp_urev:{p}:{uid}:{idx + 1}"))
         if nav:
             rows.append(nav)
+        if drafts:
+            rows.append([ib(f"🚀 Final Submit (✅{app_cnt} | ❌{rej_cnt})", f"cp_ufin:{p}:{uid}")])
         rows.append([ib("🔙 ইউজার প্যানেলে ফিরুন", f"cp_udl:{p}:{uid}")])
         edit_message(chat_id, msg_id, txt, reply_markup={"inline_keyboard": rows})
         answer_callback(call["id"])
@@ -2109,13 +2127,39 @@ def _handle_callback(call):
     elif data.startswith("cp_uact:"):
         _, p, uid_str, sid, act, idx_str = data.split(":")
         uid, idx = int(uid_str), int(idx_str)
-        target = next((x for x in pending_subs(p) if x["id"] == sid and x["userId"] == uid), None)
-        if target:
-            apply_review(p, act, [target])
-            answer_callback(call["id"], "✅ Approved!" if act == "accept" else "❌ Rejected!")
+        draft_key = f"draft_{p}_{uid}"
+        drafts = user_temp_data.setdefault(chat_id, {}).setdefault(draft_key, {})
+        if drafts.get(sid) == act:
+            drafts.pop(sid, None)
+            answer_callback(call["id"], "মার্ক সরানো হয়েছে (Pending আছে)!")
+        else:
+            drafts[sid] = act
+            answer_callback(call["id"], "✅ Approve মার্ক!" if act == "accept" else "❌ Reject মার্ক!")
         call["data"] = f"cp_urev:{p}:{uid}:{idx}"
         _handle_callback(call)
         return
+
+    elif data.startswith("cp_ufin:"):
+        _, p, uid_str = data.split(":")
+        uid = int(uid_str)
+        draft_key = f"draft_{p}_{uid}"
+        drafts = user_temp_data.get(chat_id, {}).pop(draft_key, {})
+        u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
+        app_list = [s_ for s_ in u_subs if drafts.get(s_["id"]) == "accept"]
+        rej_list = [s_ for s_ in u_subs if drafts.get(s_["id"]) == "reject"]
+        if app_list:
+            apply_review(p, "accept", app_list)
+        if rej_list:
+            apply_review(p, "reject", rej_list)
+        rem = len(u_subs) - len(app_list) - len(rej_list)
+        txt = (
+            f"✅ <b>Final Submit সম্পন্ন!</b>\n\n"
+            f"✔️ Approved: <b>{len(app_list)} টি</b>\n"
+            f"❌ Rejected: <b>{len(rej_list)} টি</b>\n"
+            f"⏳ এখনো Pending: <b>{rem} টি</b>"
+        )
+        edit_message(chat_id, msg_id, txt, reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]})
+        answer_callback(call["id"], "সম্পন্ন!")
 
     elif data.startswith("cp_usel:"):
         _, p, uid_str, toggle_sid = data.split(":")
