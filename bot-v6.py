@@ -2007,6 +2007,10 @@ def _handle_callback(call):
         tg_un, tg_fn = _u_label(uid)
         kb = {"inline_keyboard": [
             [ib("📥 Download File (শুধু এই ইউজার)", f"cp_ufile:{p}:{uid}", "5352721946054268944")],
+            [
+                ib("🔍 একটি করে দেখুন", f"cp_urev:{p}:{uid}:0", "6188447235244562676"),
+                ib("☑️ সিলেক্ট করে রিজেক্ট", f"cp_usel:{p}:{uid}:0", "6336942465328616971"),
+            ],
             [ib("✅ Approve ALL", f"cp_uap:{p}:{uid}", "6336942465328616971"), ib("❌ Reject ALL (Report)", f"cp_urj:{p}:{uid}", "6052869226677410910")],
             [ib("🔙 Back", f"cp_u:{p}", "6109360506319935223")]
         ]}
@@ -2060,6 +2064,103 @@ def _handle_callback(call):
         user_states[chat_id] = f"admin_rj_user_reason:{p}:{uid}"
         send_message(chat_id, f"📝 <b>{html.escape(tg_fn)} ({tg_un})</b> এর <b>{len(u_subs)} টি</b> কাজ রিজেক্ট/রিপোর্ট করার <b>কারণ</b> লিখে পাঠান (কারণ না দিতে চাইলে <code>skip</code> লিখুন):", reply_markup=getCancelMenu(), auto=False)
         answer_callback(call["id"])
+
+    elif data.startswith("cp_urev:"):
+        _, p, uid_str, idx_str = data.split(":")
+        uid, idx = int(uid_str), int(idx_str)
+        u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
+        if not u_subs:
+            edit_message(chat_id, msg_id, "✅ এই ইউজারের সব পেন্ডিং অ্যাকাউন্ট রিভিউ শেষ হয়েছে!", reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]})
+            answer_callback(call["id"]); return
+
+        idx = max(0, min(idx, len(u_subs) - 1))
+        s_ = u_subs[idx]
+        ident = sub_ident(s_)
+        pw = s_.get("password", "")
+        if p == "tw":
+            extra = f"\n🔐 2FA: <code>{html.escape(s_.get('key', ''))}</code>\n🍪 Cookies: <code>{html.escape(str(s_.get('cookies', ''))[:200])}</code>"
+        elif p == "fb":
+            extra = f"\n🍪 Cookies: <code>{html.escape(str(s_.get('cookies', ''))[:200])}</code>"
+        else:
+            extra = f"\n🔐 2FA: <code>{html.escape(s_.get('key', ''))}</code>"
+
+        txt = (
+            f"🔍 <b>একটি একটি করে রিভিউ ({idx + 1}/{len(u_subs)})</b>\n"
+            f"━━━━━━━━━━━━━━━━\n"
+            f"🆔 ID: <code>{s_['id']}</code>\n"
+            f"👤 {'UID' if p == 'fb' else 'Username'}: <code>{html.escape(ident)}</code>\n"
+            f"🔑 Password: <code>{html.escape(pw)}</code>{extra}"
+        )
+        rows = [[
+            ib("✅ Approve", f"cp_uact:{p}:{uid}:{s_['id']}:accept:{idx}", "6336942465328616971"),
+            ib("❌ Reject", f"cp_uact:{p}:{uid}:{s_['id']}:reject:{idx}", "6052869226677410910"),
+        ]]
+        nav = []
+        if idx > 0:
+            nav.append(ib("⬅️ আগেরটি", f"cp_urev:{p}:{uid}:{idx - 1}"))
+        if idx < len(u_subs) - 1:
+            nav.append(ib("পরেরটি ➡️", f"cp_urev:{p}:{uid}:{idx + 1}"))
+        if nav:
+            rows.append(nav)
+        rows.append([ib("🔙 ইউজার প্যানেলে ফিরুন", f"cp_udl:{p}:{uid}")])
+        edit_message(chat_id, msg_id, txt, reply_markup={"inline_keyboard": rows})
+        answer_callback(call["id"])
+
+    elif data.startswith("cp_uact:"):
+        _, p, uid_str, sid, act, idx_str = data.split(":")
+        uid, idx = int(uid_str), int(idx_str)
+        target = next((x for x in pending_subs(p) if x["id"] == sid and x["userId"] == uid), None)
+        if target:
+            apply_review(p, act, [target])
+            answer_callback(call["id"], "✅ Approved!" if act == "accept" else "❌ Rejected!")
+        call["data"] = f"cp_urev:{p}:{uid}:{idx}"
+        _handle_callback(call)
+        return
+
+    elif data.startswith("cp_usel:"):
+        _, p, uid_str, toggle_sid = data.split(":")
+        uid = int(uid_str)
+        key_sel = f"sel_{p}_{uid}"
+        sel_set = user_temp_data.setdefault(chat_id, {}).setdefault(key_sel, set())
+        if toggle_sid != "0":
+            if toggle_sid in sel_set:
+                sel_set.remove(toggle_sid)
+            else:
+                sel_set.add(toggle_sid)
+        u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
+        if not u_subs:
+            edit_message(chat_id, msg_id, "✅ কোনো পেন্ডিং অ্যাকাউন্ট বাকি নেই!", reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]})
+            answer_callback(call["id"]); return
+        rows = []
+        for i, s_ in enumerate(u_subs, 1):
+            ico = "❌" if s_["id"] in sel_set else "⬜"
+            short_id = sub_ident(s_)[:22]
+            rows.append([ib(f"{ico} Acc {i}: {short_id}", f"cp_usel:{p}:{uid}:{s_['id']}")])
+        rows.append([ib("🚀 Submit (সিলেক্ট=Reject, বাকি=Approve)", f"cp_usub:{p}:{uid}")])
+        rows.append([ib("🔙 ইউজার প্যানেলে ফিরুন", f"cp_udl:{p}:{uid}")])
+        txt = (
+            f"☑️ <b>সিলেক্ট করে রিজেক্ট / অ্যাপ্রুভ</b>\n"
+            f"যেগুলো <b>Reject (Report)</b> করতে চান সেগুলোতে ক্লিক করে ❌ করুন।\n"
+            f"<i>সিলেক্ট করা: {len(sel_set)} টি</i>"
+        )
+        edit_message(chat_id, msg_id, txt, reply_markup={"inline_keyboard": rows})
+        answer_callback(call["id"])
+
+    elif data.startswith("cp_usub:"):
+        _, p, uid_str = data.split(":")
+        uid = int(uid_str)
+        key_sel = f"sel_{p}_{uid}"
+        sel_set = user_temp_data.get(chat_id, {}).pop(key_sel, set())
+        u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
+        rej_list = [s_ for s_ in u_subs if s_["id"] in sel_set]
+        app_list = [s_ for s_ in u_subs if s_["id"] not in sel_set]
+        if app_list:
+            apply_review(p, "accept", app_list)
+        if rej_list:
+            apply_review(p, "reject", rej_list)
+        txt = f"✅ <b>সাবমিট সম্পন্ন!</b>\n\n✔️ Approved: <b>{len(app_list)} টি</b>\n❌ Rejected: <b>{len(rej_list)} টি</b>"
+        edit_message(chat_id, msg_id, txt, reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]})
+        answer_callback(call["id"], "সম্পন্ন!")
 
     elif data.startswith("cp_ap_all:"):
         p = data.split(":")[1]
