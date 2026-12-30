@@ -179,11 +179,15 @@ def save_db():
         "rates": rates,
         "admin_settings": admin_settings
     }
+    tmp_file = DB_FILE + ".tmp"
     try:
-        with open(DB_FILE, "w", encoding="utf-8") as f:
+        with open(tmp_file, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=4)
-    except:
-        pass
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_file, DB_FILE)
+    except Exception as e:
+        print("save_db error:", e)
 
 def get_lang(chat_id):
     return users.get(chat_id, {}).get("lang", "bn")
@@ -624,11 +628,15 @@ def apply_review(p, action, matched):
             rid = (users.get(uid) or {}).get("referredBy")
             if admin_settings.get("refPctOn") and rid in users:
                 pct_list.append((rid, round(s_["reward"] * float(admin_settings.get("refPct", 0)) / 100.0, 2), name, ident))
-            send_message(uid, f"{PEM['ok']} <b>Approved!</b>\n{em} আপনার {name} কাজ {ident} সম্পন্ন হয়েছে এবং {s_['reward']:g}৳ যোগ হয়েছে।")
+            usd_val = f"${(s_['reward'] / 133.0):.3f}"
+            short_name = "Twitter 2FA" if p == "tw" else name
+            send_message(uid, f"{PEM['party']} আপনার একটি {em} {short_name} কাজের পেমেন্ট ({s_['reward']:.2f} টাকা | {usd_val}) সফলভাবে ব্যালেন্সে যুক্ত হয়েছে {PEM['bal']}", auto=False)
         else:
             s_["status"] = "rejected"; done.append((ident, uid, 0))
-            send_message(uid, f"{PEM['no']} <b>Reject!</b>\n{em} আপনার {name} কাজ {ident} রিজেক্ট করা হয়েছে।")
-        totals[uid] = totals.get(uid, 0) + 1; save_db(); time.sleep(0.03)
+            short_name = "Twitter 2FA" if p == "tw" else name
+            send_message(uid, f"{PEM['no']} আপনার একটি {em} {short_name} কাজ ({ident}) বাতিল/রিজেক্ট করা হয়েছে।", auto=False)
+        totals[uid] = totals.get(uid, 0) + 1; time.sleep(0.03)
+    save_db()
     for uid, n in totals.items():
         if ok: ref_try_pay(uid)
         send_message(uid, f"{PEM['ok'] if ok else PEM['no']} Total {'Approved' if ok else 'Rejected'} {n}")
