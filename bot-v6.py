@@ -624,8 +624,6 @@ def cp_kb(p):
     return {"inline_keyboard": [
         [ib("📥 Download Pending (All)", f"cp_dl:{p}", "5352721946054268944")],
         [ib("👤 Pending by User (আলাদা ফাইল ও রিপোর্ট)", f"cp_u:{p}", "5352861489541714456")],
-        [ib("✅ Approve (File/ID)", f"cp_ap:{p}", "6336942465328616971"), ib("❌ Reject (File/ID)", f"cp_rj:{p}", "6052869226677410910")],
-        [ib("⚡ Approve ALL", f"cp_ap_all:{p}", "6336942465328616971"), ib("🗑 Reject ALL", f"cp_rj_all:{p}", "6052869226677410910")],
         [ib("🔙 Back", "admin_cp", "6109360506319935223")]]}
 
 def sub_ident(s):
@@ -717,7 +715,7 @@ def sheet_tokens(rows):
             c = str(cell).strip().lower()
             if c:
                 toks.add(c)
-                for part in re.split(r"[\s,;|:/\\\"'()\[\]{}<>=]+", c):
+                for part in re.split(r"[\s,;|:/\\"'()\[\]{}<>=]+", c):
                     if part: toks.add(part)
     return toks
 
