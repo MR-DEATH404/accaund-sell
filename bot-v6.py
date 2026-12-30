@@ -10,6 +10,7 @@ import requests
 import time
 import json
 import os
+import threading
 try:
     import pyotp
 except ImportError:
@@ -48,18 +49,19 @@ except Exception:
 # ==========================================
 # Configuration
 # ==========================================
-# নিরাপত্তা সতর্কতা: @BotFather থেকে নতুন টোকেন নিয়ে Environment Variable "TOKEN" এ সেভ করুন
-TOKEN = os.environ.get("TOKEN", "9016422567:AAHhM90CCZeYlqP8lIaPPRtM7MGowN6SveQ")  # <-- আপনার বট টোকেন
-ADMIN_ID = int(os.environ.get("ADMIN_ID", 5644709171))                            # <-- আপনার অ্যাডমিন আইডি
+TOKEN = os.environ.get("TOKEN", "9016422567:AAHhM90CCZeYlqP8lIaPPRtM7MGowN6SveQ")
+ADMIN_ID = int(os.environ.get("ADMIN_ID", 5644709171))
 
 BASE_URL = f"https://api.telegram.org/bot{TOKEN}"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_FILE = os.path.join(BASE_DIR, "database.json")
 DB_BACKUP = os.path.join(BASE_DIR, "database_backup.json")
-BACKUP_CHANNEL_ID = os.environ.get("BACKUP_CHANNEL_ID", "")  # ঐচ্ছিক: প্রাইভেট ব্যাকআপ চ্যানেলের ID (-100...)। খালি থাকলে ADMIN_ID তে সেভ হবে।
+BACKUP_CHANNEL_ID = os.environ.get("BACKUP_CHANNEL_ID", "")
 LAST_CLOUD_FILE_ID = os.path.join(BASE_DIR, "last_backup_id.txt")
 _last_cloud_push = 0
 
+BD_TZ = timezone(timedelta(hours=6))
+db_lock = threading.Lock()
 tg_session = requests.Session()
 
 # Premium Emojis
@@ -146,7 +148,8 @@ admin_settings = {
     "promo_codes": {},
     "promo_on": True,
     "last_backup": 0,
-    "custom_tasks": []
+    "custom_tasks": [],
+    "daily_lb_date": ""
 }
 bot_username = "EasyIncomeX_bot"
 bot_id = None
@@ -154,6 +157,35 @@ bot_id = None
 user_states = {}
 user_current_task = {}
 user_temp_data = {}
+
+def bd_today_str():
+    return datetime.now(BD_TZ).strftime("%Y-%m-%d")
+
+def sync_daily_leaderboard(force_save=False):
+    today = bd_today_str()
+    changed = False
+    with db_lock:
+        if admin_settings.get("daily_lb_date") != today:
+            admin_settings["daily_lb_date"] = today
+            changed = True
+        for u in users.values():
+            if u.get("daily_lb_date") != today:
+                u["daily_lb_date"] = today
+                u["dailyEarned"] = 0.0
+                changed = True
+    if changed and force_save:
+        save_db()
+    return changed
+
+def add_daily_earning(uid, amount):
+    if uid not in users or amount <= 0:
+        return
+    sync_daily_leaderboard()
+    with db_lock:
+        u = users.get(uid)
+        if u is not None:
+            u["daily_lb_date"] = bd_today_str()
+            u["dailyEarned"] = round(float(u.get("dailyEarned", 0.0)) + float(amount), 2)
 
 def push_cloud_backup(force=False):
     global _last_cloud_push
@@ -164,13 +196,15 @@ def push_cloud_backup(force=False):
         return
     target = BACKUP_CHANNEL_ID if BACKUP_CHANNEL_ID else ADMIN_ID
     try:
-        with open(DB_FILE, "rb") as f:
-            res = tg_session.post(
-                f"{BASE_URL}/sendDocument",
-                data={"chat_id": target, "caption": f"AUTO_BACKUP_{int(now)}"},
-                files={"document": ("database.json", f)},
-                timeout=60
-            ).json()
+        with db_lock:
+            with open(DB_FILE, "rb") as f:
+                raw_copy = f.read()
+        res = tg_session.post(
+            f"{BASE_URL}/sendDocument",
+            data={"chat_id": target, "caption": f"AUTO_BACKUP_{int(now)}"},
+            files={"document": ("database.json", io.BytesIO(raw_copy))},
+            timeout=60
+        ).json()
         if res.get("ok"):
             fid = res["result"]["document"]["file_id"]
             with open(LAST_CLOUD_FILE_ID, "w", encoding="utf-8") as lf:
@@ -188,10 +222,11 @@ def try_restore_from_cloud():
                 raw = get_file_bytes(fid)
                 if raw:
                     json.loads(raw.decode("utf-8"))
-                    with open(DB_FILE, "wb") as f:
-                        f.write(raw)
-                    with open(DB_BACKUP, "wb") as f:
-                        f.write(raw)
+                    with db_lock:
+                        with open(DB_FILE, "wb") as f:
+                            f.write(raw)
+                        with open(DB_BACKUP, "wb") as f:
+                            f.write(raw)
                     print("AUTO-RESTORED from Telegram Cloud Backup!")
                     return True
         except Exception as e:
@@ -206,19 +241,25 @@ def load_db():
                 try:
                     with open(path, "r", encoding="utf-8") as f:
                         data = json.load(f)
-                    users = {int(k): v for k, v in data.get("users", {}).items()}
-                    submissions = data.get("submissions", [])
-                    withdrawals = data.get("withdrawals", [])
-                    rates.update(data.get("rates", {}))
-                    if "tw_2fa_cook" not in rates: rates["tw_2fa_cook"] = 5.70
-                    loaded_as = data.get("admin_settings", {})
-                    for k, v in loaded_as.items():
-                        admin_settings[k] = v
-                    for k, dv in [("admins", []), ("join_channels", []), ("support_links", []),
-                                  ("wd", {}), ("buttons", {}), ("passwords", {}),
-                                  ("proxy_stock", []), ("promo_codes", {}), ("promo_on", True),
-                                  ("custom_tasks", [])]:
-                        if k not in admin_settings: admin_settings[k] = dv
+                    with db_lock:
+                        users = {int(k): v for k, v in data.get("users", {}).items()}
+                        submissions = data.get("submissions", [])
+                        withdrawals = data.get("withdrawals", [])
+                        rates.update(data.get("rates", {}))
+                        if "tw_2fa_cook" not in rates:
+                            rates["tw_2fa_cook"] = 5.70
+                        loaded_as = data.get("admin_settings", {})
+                        for k, v in loaded_as.items():
+                            admin_settings[k] = v
+                        for k, dv in [
+                            ("admins", []), ("join_channels", []), ("support_links", []),
+                            ("wd", {}), ("buttons", {}), ("passwords", {}),
+                            ("proxy_stock", []), ("promo_codes", {}), ("promo_on", True),
+                            ("custom_tasks", []), ("daily_lb_date", "")
+                        ]:
+                            if k not in admin_settings:
+                                admin_settings[k] = dv
+                    sync_daily_leaderboard()
                     if path == DB_BACKUP:
                         save_db()
                     print(f"DB loaded from {path} | Users: {len(users)} | Submissions: {len(submissions)}")
@@ -228,44 +269,48 @@ def load_db():
         if attempt == 0 and try_restore_from_cloud():
             continue
         break
+    sync_daily_leaderboard()
     print("No existing DB found, starting fresh.")
 
 def save_db():
-    data = {
-        "users": {str(k): v for k, v in users.items()},
-        "submissions": submissions,
-        "withdrawals": withdrawals,
-        "rates": rates,
-        "admin_settings": admin_settings
-    }
-    tmp_file = DB_FILE + ".tmp"
-    try:
-        with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=4)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_file, DB_FILE)
-        bak_tmp = DB_BACKUP + ".tmp"
-        with open(bak_tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=4)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(bak_tmp, DB_BACKUP)
-        push_cloud_backup()
-    except Exception as e:
-        print("save_db error:", e)
+    with db_lock:
+        data = {
+            "users": {str(k): v for k, v in users.items()},
+            "submissions": submissions,
+            "withdrawals": withdrawals,
+            "rates": rates,
+            "admin_settings": admin_settings
+        }
+        tmp_file = DB_FILE + ".tmp"
+        try:
+            with open(tmp_file, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=4, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_file, DB_FILE)
+
+            bak_tmp = DB_BACKUP + ".tmp"
+            with open(bak_tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=4, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(bak_tmp, DB_BACKUP)
+        except Exception as e:
+            print("save_db error:", e)
 
 def get_lang(chat_id):
     return users.get(chat_id, {}).get("lang", "bn")
 
 def is_admin(chat_id):
-    if str(chat_id) == str(ADMIN_ID): return True
+    if str(chat_id) == str(ADMIN_ID):
+        return True
     return int(chat_id) in admin_settings.get("admins", [])
 
 def _items(key, default):
     out = []
     for i, it in enumerate(admin_settings.get(key) or []):
-        if isinstance(it, str): it = {"name": f"{default} {i + 1}", "v": it}
+        if isinstance(it, str):
+            it = {"name": f"{default} {i + 1}", "v": it}
         out.append(it)
     admin_settings[key] = out
     return out
@@ -275,11 +320,14 @@ def support_items(): return _items("support_links", "Support")
 
 def check_force_sub(chat_id):
     chans = [x["v"] for x in join_channel_items()]
-    if not chans or is_admin(chat_id): return True
+    if not chans or is_admin(chat_id):
+        return True
     for channel in chans:
         res = api_call("getChatMember", {"chat_id": channel, "user_id": chat_id})
-        if not res.get("ok"): return False
-        if res["result"].get("status") not in ["member", "administrator", "creator"]: return False
+        if not res.get("ok"):
+            return False
+        if res["result"].get("status") not in ["member", "administrator", "creator"]:
+            return False
     return True
 
 def ask_force_sub(chat_id):
@@ -289,15 +337,17 @@ def ask_force_sub(chat_id):
 
 def join_date(u):
     ts = (u or {}).get("joinedAt")
-    if not ts: return "N/A"
-    return datetime.fromtimestamp(ts, timezone(timedelta(hours=6))).strftime("%d-%m-%Y")
+    if not ts:
+        return "N/A"
+    return datetime.fromtimestamp(ts, BD_TZ).strftime("%d-%m-%Y")
 
 def init_user(chat_id, username, first_name, referrer_id=None):
     if chat_id not in users:
         ref = int(referrer_id) if (referrer_id and referrer_id.isdigit() and int(referrer_id) != chat_id) else None
         users[chat_id] = {
             "id": chat_id, "username": username, "first_name": first_name,
-            "balance": 0.0, "totalEarned": 0.0, "joinedAt": time.time(),
+            "balance": 0.0, "totalEarned": 0.0, "dailyEarned": 0.0,
+            "daily_lb_date": bd_today_str(), "joinedAt": time.time(),
             "referredBy": ref, "referralBonusPaid": False, "lang": "bn",
             "last_bonus": 0, "strikes": 0, "banned": False
         }
@@ -313,9 +363,12 @@ def init_user(chat_id, username, first_name, referrer_id=None):
             ), auto=False)
     else:
         updated = False
-        if users[chat_id].get("username") != username: users[chat_id]["username"] = username; updated = True
-        if users[chat_id].get("first_name") != first_name: users[chat_id]["first_name"] = first_name; updated = True
-        if updated: save_db()
+        if users[chat_id].get("username") != username:
+            users[chat_id]["username"] = username; updated = True
+        if users[chat_id].get("first_name") != first_name:
+            users[chat_id]["first_name"] = first_name; updated = True
+        if updated:
+            save_db()
 
 # --- API Methods ---
 def api_call(method, payload=None):
@@ -335,7 +388,8 @@ def premiumize(text):
         _EMO_MAP = {}
         for v in _PEM_BASE.values():
             m_ = re.search(r'emoji-id="(\d+)">(.+?)</tg-emoji>', v)
-            if m_: _EMO_MAP.setdefault(m_.group(2), m_.group(1))
+            if m_:
+                _EMO_MAP.setdefault(m_.group(2), m_.group(1))
     parts = _TAG_RE.split(text)
     for i in range(0, len(parts), 2):
         for ch, eid in _EMO_MAP.items():
@@ -357,16 +411,19 @@ def prep_text(text, auto=True):
     return text
 
 def send_message(chat_id, text, reply_markup=None, parse_mode="HTML", auto=True):
-    if parse_mode == "HTML": text = prep_text(text, auto)
+    if parse_mode == "HTML":
+        text = prep_text(text, auto)
     payload = {"chat_id": chat_id, "text": text, "parse_mode": parse_mode, "disable_web_page_preview": True}
-    if reply_markup: payload["reply_markup"] = reply_markup
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
     return api_call("sendMessage", payload)
 
 def send_document(chat_id, document_path):
     try:
         with open(document_path, "rb") as f:
             return tg_session.post(f"{BASE_URL}/sendDocument", data={"chat_id": chat_id}, files={"document": f}, timeout=60).json()
-    except Exception: return {}
+    except Exception:
+        return {}
 
 def download_file(file_id, save_path):
     res = api_call("getFile", {"file_id": file_id})
@@ -374,9 +431,11 @@ def download_file(file_id, save_path):
         try:
             r = tg_session.get(f"https://api.telegram.org/file/bot{TOKEN}/{res['result'].get('file_path')}", timeout=60)
             if r.status_code == 200:
-                with open(save_path, "wb") as f: f.write(r.content)
+                with open(save_path, "wb") as f:
+                    f.write(r.content)
                 return True
-        except Exception: pass
+        except Exception:
+            pass
     return False
 
 def get_file_bytes(file_id):
@@ -384,29 +443,41 @@ def get_file_bytes(file_id):
     if res.get("ok"):
         try:
             r = tg_session.get(f"https://api.telegram.org/file/bot{TOKEN}/{res['result'].get('file_path')}", timeout=60)
-            if r.status_code == 200: return r.content
-        except Exception: pass
+            if r.status_code == 200:
+                return r.content
+        except Exception:
+            pass
     return None
 
 def send_document_bytes(chat_id, data, filename, caption=""):
     try:
-        return tg_session.post(f"{BASE_URL}/sendDocument", data={"chat_id": chat_id, "caption": caption},
-                               files={"document": (filename, data)}, timeout=60).json()
-    except Exception: return {}
+        return tg_session.post(
+            f"{BASE_URL}/sendDocument",
+            data={"chat_id": chat_id, "caption": caption},
+            files={"document": (filename, data)},
+            timeout=60
+        ).json()
+    except Exception:
+        return {}
 
 def edit_message(chat_id, message_id, text, reply_markup=None, parse_mode="HTML"):
-    if message_id is None: return send_message(chat_id, text, reply_markup=reply_markup, parse_mode=parse_mode)
-    if parse_mode == "HTML": text = prep_text(text)
+    if message_id is None:
+        return send_message(chat_id, text, reply_markup=reply_markup, parse_mode=parse_mode)
+    if parse_mode == "HTML":
+        text = prep_text(text)
     payload = {"chat_id": chat_id, "message_id": message_id, "text": text, "parse_mode": parse_mode, "disable_web_page_preview": True}
-    if reply_markup: payload["reply_markup"] = reply_markup
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
     return api_call("editMessageText", payload)
 
 def delete_message(chat_id, message_id):
-    if message_id is None: return {}
+    if message_id is None:
+        return {}
     return api_call("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
 
 def answer_callback(callback_id, text="", show_alert=False):
-    if callback_id is None: return
+    if callback_id is None:
+        return
     api_call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text, "show_alert": show_alert})
 
 # --- Buttons with Emojis ---
@@ -498,17 +569,12 @@ ADMIN_MODE = {}
 def getMainMenu(chat_id=None):
     if chat_id is not None and chat_id in ADMIN_MODE and is_admin(chat_id):
         return getAdminReplyMenu(chat_id)
-    
     flat = []
     for k in MAIN_KEYS:
-        if not btn_on(k):
-            continue
-        if k == "bonus" and not admin_settings.get("daily_bonus_on", True):
-            continue
-        if k == "promo" and not admin_settings.get("promo_on", True):
-            continue
+        if not btn_on(k): continue
+        if k == "bonus" and not admin_settings.get("daily_bonus_on", True): continue
+        if k == "promo" and not admin_settings.get("promo_on", True): continue
         flat.append(B(k, chat_id=chat_id))
-        
     kb = [flat[i:i + 2] for i in range(0, len(flat), 2)]
     if chat_id is not None and is_admin(chat_id):
         kb.append([B("admin_panel")])
@@ -540,8 +606,7 @@ def getCancelMenu(): return {"keyboard": [[B("cancel")]], "resize_keyboard": Tru
 
 def ib(text, cb, icon=None, style="primary"):
     d = {"text": text, "callback_data": cb}
-    if icon:
-        d["icon_custom_emoji_id"] = icon
+    if icon: d["icon_custom_emoji_id"] = icon
     return d
 
 def ab(text, icon, style="primary"):
@@ -579,14 +644,17 @@ def getAdminReplyMenu(chat_id):
         [ab("🎁 Referral Settings", "6053063247530039664", "success"), ab("🎨 Customize", "6053063247530039664", "success")],
         [ab("📥 Download DB", "5352721946054268944"), ab("📤 Upload DB", "5352721946054268944")],
     ]
-    if str(chat_id) == str(ADMIN_ID): kb.append([ab("👑 Manage Admins", "6053063247530039664", "danger")])
+    if str(chat_id) == str(ADMIN_ID):
+        kb.append([ab("👑 Manage Admins", "6053063247530039664", "danger")])
     kb.append([ab("🏠 Main Menu", "6109360506319935223", "danger")])
     return {"keyboard": kb, "resize_keyboard": True}
 
 def admin_dispatch(chat_id, text):
-    if not is_admin(chat_id): return False
+    if not is_admin(chat_id):
+        return False
     act = ADMIN_LABELS.get((text or "").strip())
-    if not act: return False
+    if not act:
+        return False
     user_states[chat_id] = "main"
     if act == "__main":
         ADMIN_MODE.pop(chat_id, None)
@@ -602,7 +670,8 @@ def admin_dispatch(chat_id, text):
         ADMIN_MODE[chat_id] = "tut"
         send_message(chat_id, f"{PEM['view']} <b>Tutorial Settings</b>", reply_markup=getAdminReplyMenu(chat_id))
     else:
-        if chat_id not in ADMIN_MODE: ADMIN_MODE[chat_id] = "home"
+        if chat_id not in ADMIN_MODE:
+            ADMIN_MODE[chat_id] = "home"
         _handle_callback({"id": None, "data": act, "message": {"chat": {"id": chat_id}, "message_id": None}})
     return True
 
@@ -628,7 +697,8 @@ def cp_kb(p):
         [ib("🔙 Back", "admin_cp", "6109360506319935223")]]}
 
 def sub_ident(s):
-    if s.get("platform") == "FB Cookies": return str(s.get("uid") or "")
+    if s.get("platform") == "FB Cookies":
+        return str(s.get("uid") or "")
     return str(s.get("accUsername") or s.get("userSubmission", "")).strip()
 
 def pending_subs(p): return [s for s in submissions if s.get("status") == "pending" and s.get("platform") == CP[p][1]]
@@ -728,7 +798,9 @@ def apply_review(p, action, matched, reason=""):
         if ok:
             s_["status"] = "approved"
             if uid in users:
-                users[uid]["balance"] += s_["reward"]; users[uid]["totalEarned"] += s_["reward"]
+                users[uid]["balance"] += s_["reward"]
+                users[uid]["totalEarned"] += s_["reward"]
+                add_daily_earning(uid, s_["reward"])
             done.append((ident, uid, s_["reward"]))
             rid = (users.get(uid) or {}).get("referredBy")
             if admin_settings.get("refPctOn") and rid in users:
@@ -759,7 +831,10 @@ def apply_review(p, action, matched, reason=""):
         send_message(uid, f"{PEM['ok'] if ok else PEM['no']} Total {'Approved' if ok else 'Rejected'}: <b>{n} টি</b>", auto=False)
     for rid, amt, tname, ident in pct_list:
         if amt > 0 and rid in users:
-            users[rid]["balance"] += amt; users[rid]["totalEarned"] += amt; users[rid]["refEarned"] = users[rid].get("refEarned", 0) + amt
+            users[rid]["balance"] += amt
+            users[rid]["totalEarned"] += amt
+            users[rid]["refEarned"] = users[rid].get("refEarned", 0) + amt
+            add_daily_earning(rid, amt)
             send_message(rid, f"{PEM['congrat']} আপনার রেফার করা ইউজারের {tname} কাজ অ্যাপ্রুভ হওয়ায় আপনি {amt:g}৳ কমিশন পেয়েছেন।", auto=False)
     save_db(); return done
 
@@ -773,7 +848,10 @@ def ref_try_pay(uid):
     if rid not in users or rid == uid: return
     u["referralBonusPaid"] = True
     bonus = float(admin_settings.get("referralBonusAmount", 10.0))
-    users[rid]["balance"] += bonus; users[rid]["totalEarned"] += bonus; users[rid]["refEarned"] = users[rid].get("refEarned", 0) + bonus
+    users[rid]["balance"] += bonus
+    users[rid]["totalEarned"] += bonus
+    users[rid]["refEarned"] = users[rid].get("refEarned", 0) + bonus
+    add_daily_earning(rid, bonus)
     save_db()
     send_message(rid, f"{PEM['congrat']} আপনার রেফার লিংক থেকে নতুন ইউজার জয়েন হওয়ায় আপনি {bonus:g}৳ বোনাস পেয়েছেন।", auto=False)
 
@@ -789,17 +867,13 @@ def run_review(chat_id, p, action, rows):
 
 def norm_support(t):
     t = (t or "").strip()
-    if not t:
-        return None
+    if not t: return None
     if t.startswith("@"):
         u = t[1:].strip()
         return f"https://t.me/{u}" if re.fullmatch(r"[A-Za-z0-9_]{3,64}", u) else None
-    if t.startswith(("t.me/", "telegram.me/")):
-        return "https://" + t
-    if re.match(r"https?://\S+$", t):
-        return t
-    if re.fullmatch(r"[A-Za-z0-9_]{3,64}", t):
-        return f"https://t.me/{t}"
+    if t.startswith(("t.me/", "telegram.me/")): return "https://" + t
+    if re.match(r"https?://\S+$", t): return t
+    if re.fullmatch(r"[A-Za-z0-9_]{3,64}", t): return f"https://t.me/{t}"
     return None
 
 def norm_channel(t):
@@ -910,11 +984,13 @@ def wd_state(chat_id, state, text):
     if state.startswith("wd_number:"):
         _, m, amt = state.split(":"); amount = float(amt); acc = text.strip()
         charge = wd_charge_calc(m, amount)
-        users[chat_id]["balance"] -= amount
-        users[chat_id]["pendingWithdraw"] = users[chat_id].get("pendingWithdraw", 0) + amount
-        w = {"id": uuid.uuid4().hex[:13], "userId": chat_id, "method": m, "account": acc, "amount": amount,
-             "charge": charge, "net": round(amount - charge, 2), "status": "pending", "time": time.strftime("%Y-%m-%d %H:%M:%S"), "notif": []}
-        withdrawals.append(w); save_db(); user_states[chat_id] = "main"
+        with db_lock:
+            users[chat_id]["balance"] -= amount
+            users[chat_id]["pendingWithdraw"] = users[chat_id].get("pendingWithdraw", 0) + amount
+            w = {"id": uuid.uuid4().hex[:13], "userId": chat_id, "method": m, "account": acc, "amount": amount,
+                 "charge": charge, "net": round(amount - charge, 2), "status": "pending", "time": time.strftime("%Y-%m-%d %H:%M:%S"), "notif": []}
+            withdrawals.append(w)
+        save_db(); user_states[chat_id] = "main"
         send_message(chat_id, f"{PEM['wait']} <b>উইথড্র রিকোয়েস্ট পেন্ডিং!</b>\nমেথড: {WD_M[m][0]}\nএমাউন্ট: ৳{amount:g}\nপাবেন: ৳{w['net']:g}", reply_markup=getMainMenu(chat_id))
         for a in admin_ids():
             res = send_message(a, wd_details(w), reply_markup=wd_kb(w))
@@ -979,8 +1055,7 @@ def wd_admin_detail(k):
 # ---- User Search & MANUAL BAN System ----
 def is_banned(uid): return (not is_admin(uid)) and bool(users.get(uid, {}).get("banned"))
 
-def add_strike(uid):
-    return
+def add_strike(uid): return
 
 def usr_find(q):
     q = bn2en(q)
@@ -1000,9 +1075,7 @@ def usr_info(uid):
          f"🤑 মোট আয়: <b>{u.get('totalEarned', 0):g} ৳</b>\n"
          f"✅ সম্পন্ন: {cnt('approved')} | ⏳ পেন্ডিং: {cnt('pending')}\n"
          f"🚫 স্ট্যাটাস: <b>{'ব্যানড (BANNED)' if banned else 'সক্রিয় (ACTIVE)'}</b>")
-    rows = [
-        [ib("➕ Add Balance", f"ub_add:{uid}"), ib("➖ Cut Balance", f"ub_sub:{uid}")]
-    ]
+    rows = [[ib("➕ Add Balance", f"ub_add:{uid}"), ib("➖ Cut Balance", f"ub_sub:{uid}")]]
     if str(uid) != str(ADMIN_ID):
         rows.append([ib("✅ Unban User" if banned else "🚫 Ban User", f"ub_ban:{uid}")])
     return t, {"inline_keyboard": rows}
@@ -1022,12 +1095,9 @@ def tasks_admin_panel():
 
 def ct_detail_panel(idx):
     cts = admin_settings.get("custom_tasks", [])
-    if idx >= len(cts):
-        return tasks_admin_panel()
-    ct = cts[idx]
-    on = ct.get("on", True)
-    t = (f"📌 <b>{html.escape(ct['name'])}</b>\n"
-         f"━━━━━━━━━━━━━━━━\n"
+    if idx >= len(cts): return tasks_admin_panel()
+    ct = cts[idx]; on = ct.get("on", True)
+    t = (f"📌 <b>{html.escape(ct['name'])}</b>\n━━━━━━━━━━━━━━━━\n"
          f"💰 রেট: <b>৳{float(ct.get('rate', 0)):.2f}</b>\n"
          f"📝 নির্দেশনা: {html.escape(ct.get('desc', ''))}\n"
          f"🔘 স্ট্যাটাস: <b>{'ON' if on else 'OFF'}</b>")
@@ -1052,9 +1122,7 @@ _U_FIRST = ['rahim', 'karim', 'sajal', 'arif', 'tanvir', 'shakil', 'rony', 'rifa
 _U_LAST = ['khan', 'ahmed', 'ali', 'islam', 'miah', 'sarker', 'hasan', 'rana']
 TASK_NAME = {"fb": "Facebook Cookies", "ig": "Instagram 2FA", "tw": "Twitter 2FA+Cook"}
 
-def default_password():
-    return f"Razikul@{datetime.now(timezone(timedelta(hours=6))).strftime('%d')}"
-
+def default_password(): return f"Razikul@{datetime.now(BD_TZ).strftime('%d')}"
 def task_password(k): return (admin_settings.get("passwords") or {}).get(k) or default_password()
 
 def pw_panel():
@@ -1085,8 +1153,8 @@ def validate_fb_cookies(raw, uid):
 def admin_ids(): return [ADMIN_ID] + [a for a in admin_settings.get("admins", []) if a != ADMIN_ID]
 
 def today_user_tasks(uid):
-    tz = timezone(timedelta(hours=6)); today = datetime.now(tz).date()
-    return len([x for x in submissions if x["userId"] == uid and datetime.fromtimestamp(x.get("submittedAt", 0), tz).date() == today])
+    today = datetime.now(BD_TZ).date()
+    return len([x for x in submissions if x["userId"] == uid and datetime.fromtimestamp(x.get("submittedAt", 0), BD_TZ).date() == today])
 
 def start_task(chat_id, k):
     lim = int(admin_settings.get("daily_task_limit", 0))
@@ -1099,43 +1167,34 @@ def start_task(chat_id, k):
         un = gen_username()
         pw = html.escape(task_password("tw"))
         txt = (
-            f"🐦 <b>Twitter 2FA+Cook কাজ</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"👤 Username: <code>{un}</code>\n"
-            f"🔑 Password: <code>{pw}</code>\n\n"
+            f"🐦 <b>Twitter 2FA+Cook কাজ</b>\n━━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"👤 Username: <code>{un}</code>\n🔑 Password: <code>{pw}</code>\n\n"
             f"━━━━━━━━━━━━━━━━━━━━━\n"
             f"🧾 উপরের ইউজারনেম ও পাসওয়ার্ড দিয়ে Twitter (X) অ্যাকাউন্ট খুলুন, তারপর 2FA (Authenticator অ্যাপ) চালু করুন।\n\n"
             f"👇 এরপর নিচের <b>{btn_label('set2fa')}</b> বাটনে ক্লিক করুন 👋"
         )
         task = {"k": "tw", "platform": "Twitter 2FA+Cook", "providedDetails": f"Username: {un}", "reward": price, "accUsername": un, "password": task_password("tw")}
         kb = getTwActionMenu()
-
     elif k == "fb":
         price = rates["fb_cookies"]
         fn, ln = gen_fb_name()
         pw = html.escape(task_password("fb"))
         txt = (
-            f"📘 <b>Facebook Cookies কাজ</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"👤 First Name: <code>{fn}</code>\n"
-            f"👤 Last Name: <code>{ln}</code>\n"
-            f"🔑 Password: <code>{pw}</code>\n\n"
+            f"📘 <b>Facebook Cookies কাজ</b>\n━━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"👤 First Name: <code>{fn}</code>\n👤 Last Name: <code>{ln}</code>\n🔑 Password: <code>{pw}</code>\n\n"
             f"━━━━━━━━━━━━━━━━━━━━━\n"
             f"🧾 উপরের নাম ও পাসওয়ার্ড দিয়ে Facebook অ্যাকাউন্ট খুলুন, তারপর প্রোফাইল লিংক থেকে UID সংগ্রহ করুন।\n\n"
             f"👇 এরপর নিচের <b>{btn_label('send_uid')}</b> বাটনে ক্লিক করুন 👋"
         )
         task = {"k": "fb", "platform": "FB Cookies", "providedDetails": f"{fn} {ln}", "reward": price, "password": task_password("fb")}
         kb = getFbActionMenu()
-
     else:
         price = rates["ig_2fa"]
         un = gen_username()
         pw = html.escape(task_password("ig"))
         txt = (
-            f"📸 <b>Instagram 2FA কাজ</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"👤 Username: <code>{un}</code>\n"
-            f"🔑 Password: <code>{pw}</code>\n\n"
+            f"📸 <b>Instagram 2FA কাজ</b>\n━━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"👤 Username: <code>{un}</code>\n🔑 Password: <code>{pw}</code>\n\n"
             f"━━━━━━━━━━━━━━━━━━━━━\n"
             f"🧾 উপরের ইউজারনেম ও পাসওয়ার্ড দিয়ে Instagram অ্যাকাউন্ট খুলুন, তারপর 2FA (Authenticator অ্যাপ) চালু করুন।\n\n"
             f"👇 এরপর নিচের <b>{btn_label('set2fa')}</b> বাটনে ক্লিক করুন 👋"
@@ -1151,28 +1210,36 @@ def start_task(chat_id, k):
 
 def submit_task(chat_id, username):
     task = user_current_task.get(chat_id); k = (task or {}).get("k")
-    if not task or k not in ("fb", "ig", "tw"): return
+    if not task or k not in ("fb", "ig", "tw"):
+        return
     rec = {"id": str(uuid.uuid4())[:8], "userId": chat_id, "username": username, "platform": task["platform"],
            "providedDetails": task["providedDetails"], "password": task.get("password", ""), "status": "pending",
            "reward": task["reward"], "submittedAt": time.time()}
-    if k == "fb": rec["uid"], rec["cookies"] = task["uid"], task["cookies"]
-    elif k == "tw": rec["accUsername"], rec["key"], rec["cookies"] = task["accUsername"], task["key"], task["cookies"]
-    else: rec["accUsername"], rec["key"] = task["accUsername"], task["key"]
-    submissions.append(rec); user_current_task.pop(chat_id, None); user_states[chat_id] = "main"; save_db()
-    if task.get("msg_id"): delete_message(chat_id, task["msg_id"])
+    if k == "fb":
+        rec["uid"], rec["cookies"] = task.get("uid", ""), task.get("cookies", "")
+    elif k == "tw":
+        rec["accUsername"], rec["key"], rec["cookies"] = task.get("accUsername", ""), task.get("key", ""), task.get("cookies", "")
+    else:
+        rec["accUsername"], rec["key"] = task.get("accUsername", ""), task.get("key", "")
+    with db_lock:
+        submissions.append(rec)
+    user_current_task.pop(chat_id, None); user_states[chat_id] = "main"
+    save_db()
+    if task.get("msg_id"):
+        delete_message(chat_id, task["msg_id"])
     send_message(chat_id, f"{PEM['wait']} <b>Pending</b>\nকাজটি সফলভাবে জমা হয়েছে এবং রিভিউতে রয়েছে।", reply_markup=getMainMenu(chat_id))
 
 def send_guide(chat_id, guide):
     gtype = guide.get("type", "text")
-    if gtype == "text": send_message(chat_id, guide.get("text", ""), auto=False); return
+    if gtype == "text":
+        send_message(chat_id, guide.get("text", ""), auto=False); return
     method = {"photo": "sendPhoto", "video": "sendVideo", "audio": "sendAudio", "voice": "sendVoice", "document": "sendDocument"}.get(gtype)
-    if method: api_call(method, {"chat_id": chat_id, gtype: guide.get("fileId", ""), "caption": guide.get("caption", ""), "parse_mode": "HTML"})
+    if method:
+        api_call(method, {"chat_id": chat_id, gtype: guide.get("fileId", ""), "caption": guide.get("caption", ""), "parse_mode": "HTML"})
 
-# --- Message Handler ---
 def admin_manage_panel():
     adms = admin_settings.get("admins", [])
-    t = f"{PEM['crown']} <b>Manage Admins</b>\n━━━━━━━━━━━━━━━━\n"
-    t += f"👑 Main Admin: <code>{ADMIN_ID}</code>\n\n"
+    t = f"{PEM['crown']} <b>Manage Admins</b>\n━━━━━━━━━━━━━━━━\n👑 Main Admin: <code>{ADMIN_ID}</code>\n\n"
     if adms:
         t += "<b>অ্যাড করা সাব-অ্যাডমিনরা:</b>\n"
         for i, a in enumerate(adms, 1):
@@ -1221,82 +1288,66 @@ def _handle_message(msg):
         if data:
             try:
                 json.loads(data.decode("utf-8"))
-                with open(DB_FILE, "wb") as f:
-                    f.write(data)
-                with open(DB_BACKUP, "wb") as f:
-                    f.write(data)
+                with db_lock:
+                    with open(DB_FILE, "wb") as f: f.write(data)
+                    with open(DB_BACKUP, "wb") as f: f.write(data)
                 load_db()
                 user_states[chat_id] = "main"
                 send_message(chat_id, f"{PEM['ok']} <b>Database সফলভাবে রিস্টোর হয়েছে!</b>\nমোট ইউজার: <b>{len(users)} জন</b>\nমোট কাজ: <b>{len(submissions)} টি</b>", reply_markup=getMainMenu(chat_id), auto=False)
                 return
             except Exception as e:
-                send_message(chat_id, f"{PEM['no']} ভুল বা নষ্ট JSON ফাইল: {e}", reply_markup=getCancelMenu())
-                return
-        send_message(chat_id, f"{PEM['no']} ফাইল ডাউনলোড করা যায়নি।", reply_markup=getCancelMenu())
-        return
+                send_message(chat_id, f"{PEM['no']} ভুল বা নষ্ট JSON ফাইল: {e}", reply_markup=getCancelMenu()); return
+        send_message(chat_id, f"{PEM['no']} ফাইল ডাউনলোড করা যায়নি।", reply_markup=getCancelMenu()); return
 
     if state.startswith("admin_link_add:"):
-        kind = state.split(":")[1]
-        key = KIND[kind][3]
+        kind = state.split(":")[1]; key = KIND[kind][3]
         if kind == "sp":
             url = norm_support(text)
             if not url:
-                send_message(chat_id, "❌ সঠিক লিংক বা ইউজারনেম দিন! যেমন: <code>@MySupport</code>, <code>MySupport</code> বা <code>https://t.me/MySupport</code>", reply_markup=getCancelMenu()); return
-            items = support_items()
-            items.append({"name": f"Support {len(items) + 1}", "v": url})
-            admin_settings[key] = items
+                send_message(chat_id, "❌ সঠিক লিংক বা ইউজারনেম দিন! যেমন: <code>@MySupport</code>", reply_markup=getCancelMenu()); return
+            items = support_items(); items.append({"name": f"Support {len(items) + 1}", "v": url}); admin_settings[key] = items
         else:
             ch = norm_channel(text)
             if not ch:
                 send_message(chat_id, "❌ সঠিক চ্যানেল @username দিন! যেমন: <code>@MyChannel</code>", reply_markup=getCancelMenu()); return
             admin_settings.setdefault(key, []).append({"name": f"Channel {len(join_channel_items()) + 1}", "v": ch})
         save_db(); user_states[chat_id] = "main"
-        t, kb = link_menu(kind)
-        send_message(chat_id, f"{PEM['ok']} সফলভাবে যোগ করা হয়েছে!\n\n" + t, reply_markup=kb, auto=False); return
+        t, kb = link_menu(kind); send_message(chat_id, f"{PEM['ok']} সফলভাবে যোগ করা হয়েছে!\n\n" + t, reply_markup=kb, auto=False); return
 
     elif state.startswith("admin_link_name:"):
         _, kind, idx = state.split(":"); idx = int(idx)
-        key = KIND[kind][3]
         items = join_channel_items() if kind == "ch" else support_items()
-        if idx < len(items):
-            items[idx]["name"] = text.strip()
-            save_db()
-        user_states[chat_id] = "main"
-        t, kb = link_detail(kind, idx)
+        if idx < len(items): items[idx]["name"] = text.strip(); save_db()
+        user_states[chat_id] = "main"; t, kb = link_detail(kind, idx)
         send_message(chat_id, f"{PEM['ok']} নাম আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False); return
 
     elif state.startswith("admin_link_edit:"):
         _, kind, idx = state.split(":"); idx = int(idx)
         items = join_channel_items() if kind == "ch" else support_items()
         val = norm_support(text) if kind == "sp" else norm_channel(text)
-        if not val:
-            send_message(chat_id, "❌ সঠিক লিংক বা @username দিন!", reply_markup=getCancelMenu()); return
-        if idx < len(items):
-            items[idx]["v"] = val
-            save_db()
-        user_states[chat_id] = "main"
-        t, kb = link_detail(kind, idx)
+        if not val: send_message(chat_id, "❌ সঠিক লিংক বা @username দিন!", reply_markup=getCancelMenu()); return
+        if idx < len(items): items[idx]["v"] = val; save_db()
+        user_states[chat_id] = "main"; t, kb = link_detail(kind, idx)
         send_message(chat_id, f"{PEM['ok']} লিংক আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False); return
 
     if state == "awaiting_promo":
         if not admin_settings.get("promo_on", True):
             send_message(chat_id, f"{PEM['warn']} প্রোমো কোড সিস্টেমটি বর্তমানে বন্ধ আছে।", reply_markup=getMainMenu(chat_id))
             user_states[chat_id] = "main"; return
-        code = text.strip().upper()
-        promos = admin_settings.get("promo_codes", {})
+        code = text.strip().upper(); promos = admin_settings.get("promo_codes", {})
         if code not in promos:
             send_message(chat_id, f"{PEM['no']} ভুল বা মেয়াদোত্তীর্ণ প্রোমো কোড!", reply_markup=getMainMenu(chat_id))
         else:
-            p = promos[code]
-            used_ids = [int(x) for x in p.get("used", [])]
+            p = promos[code]; used_ids = [int(x) for x in p.get("used", [])]
             if int(chat_id) in used_ids:
-                send_message(chat_id, f"{PEM['warn']} আপনি এই কোডটি আগেই ব্যবহার করেছেন! একই কোড দ্বিতীয়বার ব্যবহার করা যাবে না।", reply_markup=getMainMenu(chat_id))
+                send_message(chat_id, f"{PEM['warn']} আপনি এই কোডটি আগেই ব্যবহার করেছেন!", reply_markup=getMainMenu(chat_id))
             elif len(used_ids) >= int(p["limit"]):
                 send_message(chat_id, f"{PEM['no']} এই প্রোমো কোডের লিমিট শেষ!", reply_markup=getMainMenu(chat_id))
             else:
                 p.setdefault("used", []).append(int(chat_id))
                 users[chat_id]["balance"] += p["amount"]
                 users[chat_id]["totalEarned"] += p["amount"]
+                add_daily_earning(chat_id, p["amount"])
                 save_db()
                 send_message(chat_id, f"{PEM['party']} অভিনন্দন! প্রোমো কোড থেকে আপনি <b>৳{p['amount']:g}</b> বোনাস পেয়েছেন!", reply_markup=getMainMenu(chat_id))
         user_states[chat_id] = "main"; return
@@ -1304,11 +1355,11 @@ def _handle_message(msg):
     elif state == "admin_awaiting_promo_create":
         parts = text.strip().split()
         if len(parts) != 3:
-            send_message(chat_id, "সঠিক ফরম্যাটে দিন: <code>CODE AMOUNT LIMIT</code>\nযেমন: <code>EID2026 5 20</code>", reply_markup=getCancelMenu()); return
+            send_message(chat_id, "সঠিক ফরম্যাটে দিন: <code>CODE AMOUNT LIMIT</code>", reply_markup=getCancelMenu()); return
         code, amt, lim = parts[0].upper(), float(parts[1]), int(parts[2])
         admin_settings.setdefault("promo_codes", {})[code] = {"amount": amt, "limit": lim, "used": []}
         save_db(); user_states[chat_id] = "main"
-        send_message(chat_id, f"{PEM['ok']} প্রোমো কোড <code>{code}</code> (৳{amt:g}, লিমিট: {lim}) তৈরি হয়েছে!", reply_markup=getMainMenu(chat_id)); return
+        send_message(chat_id, f"{PEM['ok']} প্রোমো কোড <code>{code}</code> তৈরি হয়েছে!", reply_markup=getMainMenu(chat_id)); return
 
     elif state == "admin_awaiting_proxy_add":
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
@@ -1332,209 +1383,111 @@ def _handle_message(msg):
         send_message(chat_id, f"{PEM['ok']} পেমেন্ট প্রুফ চ্যানেল: {admin_settings['proof_channel']}", reply_markup=getMainMenu(chat_id)); return
 
     elif state == "admin_awaiting_add_admin":
-        if str(chat_id) != str(ADMIN_ID):
-            user_states[chat_id] = "main"
-            return
+        if str(chat_id) != str(ADMIN_ID): user_states[chat_id] = "main"; return
         aid_str = bn2en(text).strip()
-        if not aid_str.isdigit():
-            send_message(chat_id, "❌ সঠিক Telegram User ID (শুধু সংখ্যা) দিন!", reply_markup=getCancelMenu()); return
+        if not aid_str.isdigit(): send_message(chat_id, "❌ সঠিক Telegram User ID দিন!", reply_markup=getCancelMenu()); return
         aid = int(aid_str)
-        if str(aid) == str(ADMIN_ID):
-            send_message(chat_id, "⚠️ আপনি নিজেই মেইন অ্যাডমিন!", reply_markup=getCancelMenu()); return
+        if str(aid) == str(ADMIN_ID): send_message(chat_id, "⚠️ আপনি নিজেই মেইন অ্যাডমিন!", reply_markup=getCancelMenu()); return
         adms = admin_settings.setdefault("admins", [])
-        if aid in adms:
-            send_message(chat_id, "⚠️ এই আইডিটি আগেই অ্যাডমিন হিসেবে আছে!", reply_markup=getMainMenu(chat_id))
+        if aid in adms: send_message(chat_id, "⚠️ এই আইডিটি আগেই অ্যাডমিন হিসেবে আছে!", reply_markup=getMainMenu(chat_id))
         else:
-            adms.append(aid)
-            save_db()
-            send_message(chat_id, f"{PEM['ok']} <code>{aid}</code> সফলভাবে অ্যাডমিন হিসেবে যুক্ত করা হয়েছে!", reply_markup=getMainMenu(chat_id))
-            send_message(aid, f"{PEM['crown']} <b>অভিনন্দন!</b> আপনাকে বটের অ্যাডমিন (Sub-Admin) করা হয়েছে।", reply_markup=getMainMenu(aid), auto=False)
-        user_states[chat_id] = "main"
-        t, kb = admin_manage_panel()
-        send_message(chat_id, t, reply_markup=kb, auto=False)
-        return
+            adms.append(aid); save_db()
+            send_message(chat_id, f"{PEM['ok']} <code>{aid}</code> অ্যাডমিন যুক্ত হয়েছে!", reply_markup=getMainMenu(chat_id))
+            send_message(aid, f"{PEM['crown']} আপনাকে বটের অ্যাডমিন করা হয়েছে।", reply_markup=getMainMenu(aid), auto=False)
+        user_states[chat_id] = "main"; t, kb = admin_manage_panel(); send_message(chat_id, t, reply_markup=kb, auto=False); return
 
     elif state == "admin_ct_add_name":
         name = text.strip()
-        if not name:
-            send_message(chat_id, "❌ সঠিক নাম লিখুন!", reply_markup=getCancelMenu()); return
-        user_temp_data[chat_id] = {"name": name}
-        user_states[chat_id] = "admin_ct_add_rate"
-        send_message(chat_id, f"💰 <b>{html.escape(name)}</b> কাজের রেট (টাকায়) লিখুন (যেমন: <code>5</code> বা <code>3.50</code>):", reply_markup=getCancelMenu(), auto=False)
-        return
+        if not name: send_message(chat_id, "❌ সঠিক নাম লিখুন!", reply_markup=getCancelMenu()); return
+        user_temp_data[chat_id] = {"name": name}; user_states[chat_id] = "admin_ct_add_rate"
+        send_message(chat_id, f"💰 <b>{html.escape(name)}</b> কাজের রেট লিখুন:", reply_markup=getCancelMenu(), auto=False); return
 
     elif state == "admin_ct_add_rate":
-        try:
-            rate = float(bn2en(text))
-            assert rate >= 0
-        except:
-            send_message(chat_id, "❌ সঠিক সংখ্যা (রেট) লিখুন!", reply_markup=getCancelMenu()); return
-        user_temp_data.setdefault(chat_id, {})["rate"] = rate
-        user_states[chat_id] = "admin_ct_add_desc"
-        send_message(chat_id, "📝 কাজটি কীভাবে করতে হবে তার সংক্ষিপ্ত নির্দেশনা লিখুন:", reply_markup=getCancelMenu(), auto=False)
-        return
+        try: rate = float(bn2en(text)); assert rate >= 0
+        except: send_message(chat_id, "❌ সঠিক রেট লিখুন!", reply_markup=getCancelMenu()); return
+        user_temp_data.setdefault(chat_id, {})["rate"] = rate; user_states[chat_id] = "admin_ct_add_desc"
+        send_message(chat_id, "📝 নির্দেশনা লিখুন:", reply_markup=getCancelMenu(), auto=False); return
 
     elif state == "admin_ct_add_desc":
-        desc = text.strip()
         data = user_temp_data.pop(chat_id, {})
-        ct = {"id": uuid.uuid4().hex[:8], "name": data.get("name", "New Task"), "rate": data.get("rate", 0.0), "desc": desc, "on": True}
-        admin_settings.setdefault("custom_tasks", []).append(ct)
-        save_db()
-        user_states[chat_id] = "main"
-        t, kb = tasks_admin_panel()
-        send_message(chat_id, f"{PEM['ok']} নতুন কাজ <b>{html.escape(ct['name'])}</b> সফলভাবে যোগ হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
-        return
+        ct = {"id": uuid.uuid4().hex[:8], "name": data.get("name", "New Task"), "rate": data.get("rate", 0.0), "desc": text.strip(), "on": True}
+        admin_settings.setdefault("custom_tasks", []).append(ct); save_db(); user_states[chat_id] = "main"
+        t, kb = tasks_admin_panel(); send_message(chat_id, f"{PEM['ok']} নতুন কাজ যোগ হয়েছে!\n\n" + t, reply_markup=kb, auto=False); return
 
     elif state.startswith("admin_ct_edit_name:"):
-        idx = int(state.split(":")[1])
-        cts = admin_settings.get("custom_tasks", [])
-        if idx < len(cts) and text.strip():
-            cts[idx]["name"] = text.strip()
-            save_db()
-        user_states[chat_id] = "main"
-        t, kb = ct_detail_panel(idx)
-        send_message(chat_id, f"{PEM['ok']} কাজের নাম পরিবর্তন হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
-        return
+        idx = int(state.split(":")[1]); cts = admin_settings.get("custom_tasks", [])
+        if idx < len(cts) and text.strip(): cts[idx]["name"] = text.strip(); save_db()
+        user_states[chat_id] = "main"; t, kb = ct_detail_panel(idx); send_message(chat_id, f"{PEM['ok']} আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False); return
 
     elif state.startswith("admin_ct_edit_rate:"):
         idx = int(state.split(":")[1])
-        try:
-            rate = float(bn2en(text))
-            assert rate >= 0
-        except:
-            send_message(chat_id, "❌ সঠিক সংখ্যা (রেট) লিখুন!", reply_markup=getCancelMenu()); return
+        try: rate = float(bn2en(text)); assert rate >= 0
+        except: send_message(chat_id, "❌ সঠিক রেট লিখুন!", reply_markup=getCancelMenu()); return
         cts = admin_settings.get("custom_tasks", [])
-        if idx < len(cts):
-            cts[idx]["rate"] = rate
-            save_db()
-        user_states[chat_id] = "main"
-        t, kb = ct_detail_panel(idx)
-        send_message(chat_id, f"{PEM['ok']} কাজের রেট পরিবর্তন হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
-        return
+        if idx < len(cts): cts[idx]["rate"] = rate; save_db()
+        user_states[chat_id] = "main"; t, kb = ct_detail_panel(idx); send_message(chat_id, f"{PEM['ok']} আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False); return
 
     elif state.startswith("admin_ct_edit_desc:"):
-        idx = int(state.split(":")[1])
-        cts = admin_settings.get("custom_tasks", [])
-        if idx < len(cts) and text.strip():
-            cts[idx]["desc"] = text.strip()
-            save_db()
-        user_states[chat_id] = "main"
-        t, kb = ct_detail_panel(idx)
-        send_message(chat_id, f"{PEM['ok']} কাজের নির্দেশনা পরিবর্তন হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
-        return
+        idx = int(state.split(":")[1]); cts = admin_settings.get("custom_tasks", [])
+        if idx < len(cts) and text.strip(): cts[idx]["desc"] = text.strip(); save_db()
+        user_states[chat_id] = "main"; t, kb = ct_detail_panel(idx); send_message(chat_id, f"{PEM['ok']} আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False); return
 
     elif state == "awaiting_custom_task_proof":
         task = user_current_task.get(chat_id)
-        if not task:
-            user_states[chat_id] = "main"
-            return
+        if not task: user_states[chat_id] = "main"; return
         proof = text.strip()
-        if len(proof) < 2:
-            send_message(chat_id, "❌ সঠিক প্রুফ বা তথ্য লিখে পাঠান!", reply_markup=getCancelMenu()); return
-        rec = {
-            "id": str(uuid.uuid4())[:8],
-            "userId": chat_id,
-            "username": username,
-            "platform": task["platform"],
-            "providedDetails": proof,
-            "password": "",
-            "status": "pending",
-            "reward": task["reward"],
-            "submittedAt": time.time(),
-            "userSubmission": proof
-        }
-        submissions.append(rec)
-        user_current_task.pop(chat_id, None)
-        user_states[chat_id] = "main"
-        save_db()
-        send_message(chat_id, f"{PEM['wait']} <b>Pending</b>\nআপনার <b>{html.escape(task['platform'])}</b> কাজটি সফলভাবে জমা হয়েছে এবং রিভিউতে রয়েছে।", reply_markup=getMainMenu(chat_id), auto=False)
+        if len(proof) < 2: send_message(chat_id, "❌ সঠিক প্রুফ দিন!", reply_markup=getCancelMenu()); return
+        rec = {"id": str(uuid.uuid4())[:8], "userId": chat_id, "username": username, "platform": task["platform"],
+               "providedDetails": proof, "password": "", "status": "pending", "reward": task["reward"],
+               "submittedAt": time.time(), "userSubmission": proof}
+        with db_lock: submissions.append(rec)
+        user_current_task.pop(chat_id, None); user_states[chat_id] = "main"; save_db()
+        send_message(chat_id, f"{PEM['wait']} <b>Pending</b>\nকাজটি জমা হয়েছে।", reply_markup=getMainMenu(chat_id), auto=False)
         for a in admin_ids():
-            send_message(a, f"🆕 <b>নতুন কাস্টম কাজ জমা পড়েছে!</b>\n📌 কাজ: <b>{html.escape(task['platform'])}</b>\n👤 ইউজার: <code>{chat_id}</code>\n💰 রেট: ৳{task['reward']:g}\n📝 প্রুফ: <code>{html.escape(proof)}</code>", auto=False)
+            send_message(a, f"🆕 কাস্টম কাজ: <b>{html.escape(task['platform'])}</b> | UID: <code>{chat_id}</code>", auto=False)
         return
 
     elif state.startswith("admin_cz_rename:"):
         k = state.split(":", 1)[1]
-        new_name = text.strip()
-        if not new_name:
-            send_message(chat_id, "❌ সঠিক নাম লিখুন!", reply_markup=getCancelMenu()); return
-        cz_save(k, text=new_name)
-        user_states[chat_id] = "main"
-        t, kb = cz_detail(k)
-        send_message(chat_id, f"{PEM['ok']} বাটনের নাম আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
-        return
+        if not text.strip(): send_message(chat_id, "❌ সঠিক নাম লিখুন!", reply_markup=getCancelMenu()); return
+        cz_save(k, text=text.strip()); user_states[chat_id] = "main"
+        t, kb = cz_detail(k); send_message(chat_id, f"{PEM['ok']} আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False); return
 
     elif state.startswith("admin_wd_name:"):
         k = state.split(":")[1]
-        new_name = text.strip()
-        if not new_name:
-            send_message(chat_id, "❌ সঠিক নাম লিখুন!", reply_markup=getCancelMenu()); return
-        admin_settings.setdefault("wd", {}).setdefault(k, {})["name"] = new_name
-        if k in WD_M:
-            _, _, typ = WD_M[k]
-            WD_M[k] = (new_name, new_name, typ)
-        save_db(); user_states[chat_id] = "main"
-        t, kb = wd_admin_detail(k)
-        send_message(chat_id, f"{PEM['ok']} নাম আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
-        return
+        if not text.strip(): send_message(chat_id, "❌ সঠিক নাম লিখুন!", reply_markup=getCancelMenu()); return
+        admin_settings.setdefault("wd", {}).setdefault(k, {})["name"] = text.strip()
+        if k in WD_M: _, _, typ = WD_M[k]; WD_M[k] = (text.strip(), text.strip(), typ)
+        save_db(); user_states[chat_id] = "main"; t, kb = wd_admin_detail(k); send_message(chat_id, f"{PEM['ok']} আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False); return
 
     elif state.startswith("admin_wd_min:"):
         k = state.split(":")[1]
-        try:
-            mn = float(bn2en(text))
-            assert mn >= 0
-        except:
-            send_message(chat_id, "❌ সঠিক সংখ্যা লিখুন!", reply_markup=getCancelMenu()); return
-        admin_settings.setdefault("wd", {}).setdefault(k, {})["min"] = mn
-        save_db(); user_states[chat_id] = "main"
-        t, kb = wd_admin_detail(k)
-        send_message(chat_id, f"{PEM['ok']} মিনিমাম ব্যালেন্স <b>{mn:g}৳</b> সেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
-        return
+        try: mn = float(bn2en(text)); assert mn >= 0
+        except: send_message(chat_id, "❌ সঠিক সংখ্যা লিখুন!", reply_markup=getCancelMenu()); return
+        admin_settings.setdefault("wd", {}).setdefault(k, {})["min"] = mn; save_db(); user_states[chat_id] = "main"
+        t, kb = wd_admin_detail(k); send_message(chat_id, f"{PEM['ok']} আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False); return
 
     elif state.startswith("admin_wd_charge:"):
-        k = state.split(":")[1]
-        ch = bn2en(text).strip()
-        raw_num = ch[:-1] if ch.endswith("%") else ch
-        try:
-            float(raw_num)
-        except:
-            send_message(chat_id, "❌ সঠিক চার্জ লিখুন (যেমন: <code>5</code> বা <code>2%</code>)!", reply_markup=getCancelMenu()); return
-        admin_settings.setdefault("wd", {}).setdefault(k, {})["charge"] = ch
-        save_db(); user_states[chat_id] = "main"
-        t, kb = wd_admin_detail(k)
-        send_message(chat_id, f"{PEM['ok']} চার্জ <b>{ch}</b> সেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
-        return
+        k = state.split(":")[1]; ch = bn2en(text).strip()
+        try: float(ch[:-1] if ch.endswith("%") else ch)
+        except: send_message(chat_id, "❌ সঠিক চার্জ লিখুন!", reply_markup=getCancelMenu()); return
+        admin_settings.setdefault("wd", {}).setdefault(k, {})["charge"] = ch; save_db(); user_states[chat_id] = "main"
+        t, kb = wd_admin_detail(k); send_message(chat_id, f"{PEM['ok']} আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False); return
 
     elif state.startswith("admin_cz_emoji:"):
-        k = state.split(":", 1)[1]
-        eid = text.strip()
-        if eid.lower() in ("none", "off", "0", "remove"):
-            cz_save(k, emoji="")
-        elif eid.isdigit() and len(eid) >= 10:
-            cz_save(k, emoji=eid)
-        else:
-            send_message(chat_id, "❌ সঠিক Custom Emoji ID (শুধু সংখ্যা) দিন অথবা <code>none</code> লিখুন!", reply_markup=getCancelMenu()); return
-        user_states[chat_id] = "main"
-        t, kb = cz_detail(k)
-        send_message(chat_id, f"{PEM['ok']} ইমোজি আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
-        return
+        k = state.split(":", 1)[1]; eid = text.strip()
+        if eid.lower() in ("none", "off", "0", "remove"): cz_save(k, emoji="")
+        elif eid.isdigit() and len(eid) >= 10: cz_save(k, emoji=eid)
+        else: send_message(chat_id, "❌ সঠিক Custom Emoji ID দিন!", reply_markup=getCancelMenu()); return
+        user_states[chat_id] = "main"; t, kb = cz_detail(k); send_message(chat_id, f"{PEM['ok']} আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False); return
 
     elif state.startswith("admin_awaiting_pw:"):
-        target = state.split(":")[1]
-        new_pw = text.strip()
-        if not new_pw:
-            send_message(chat_id, "❌ সঠিক পাসওয়ার্ড লিখুন!", reply_markup=getCancelMenu()); return
+        target = state.split(":")[1]; new_pw = text.strip()
+        if not new_pw: send_message(chat_id, "❌ সঠিক পাসওয়ার্ড লিখুন!", reply_markup=getCancelMenu()); return
         pw_dict = admin_settings.setdefault("passwords", {})
-        if target == "both":
-            pw_dict["tw"] = new_pw
-            pw_dict["ig"] = new_pw
-            pw_dict["fb"] = new_pw
-        else:
-            pw_dict[target] = new_pw
-        save_db()
-        user_states[chat_id] = "main"
-        t, kb = pw_panel()
-        send_message(chat_id, f"{PEM['ok']} পাসওয়ার্ড সফলভাবে আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
-        return
+        if target == "both": pw_dict["tw"] = pw_dict["ig"] = pw_dict["fb"] = new_pw
+        else: pw_dict[target] = new_pw
+        save_db(); user_states[chat_id] = "main"; t, kb = pw_panel(); send_message(chat_id, f"{PEM['ok']} আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False); return
 
     elif state == "admin_awaiting_broadcast":
         cnt = 0
@@ -1545,8 +1498,7 @@ def _handle_message(msg):
         user_states[chat_id] = "main"; return
 
     elif state.startswith("admin_awaiting_rate_"):
-        ptype = state.split("_")[3]
-        new_rate = float(text)
+        ptype = state.split("_")[3]; new_rate = float(text)
         if ptype == "ig": rates["ig_2fa"] = new_rate
         elif ptype == "fb": rates["fb_cookies"] = new_rate
         elif ptype == "tw": rates["tw_2fa_cook"] = new_rate
@@ -1562,33 +1514,22 @@ def _handle_message(msg):
         _, op, uid = state.split(":"); uid = int(uid); amt = float(bn2en(text))
         if op == "add": users[uid]["balance"] += amt; send_message(uid, f"{PEM['bal']} অ্যাডমিন ৳{amt:g} যোগ করেছেন।")
         else: users[uid]["balance"] = max(0.0, users[uid]["balance"] - amt); send_message(uid, f"{PEM['warn']} অ্যাডমিন ৳{amt:g} কেটে নিয়েছেন।")
-        save_db(); user_states[chat_id] = "main"
-        send_message(chat_id, f"{PEM['ok']} সম্পন্ন!", reply_markup=getMainMenu(chat_id)); return
+        save_db(); user_states[chat_id] = "main"; send_message(chat_id, f"{PEM['ok']} সম্পন্ন!", reply_markup=getMainMenu(chat_id)); return
 
     elif state.startswith("admin_rj_all_reason:"):
-        p = state.split(":")[1]
-        reason = "" if text.strip().lower() == "skip" else text.strip()
-        pend = pending_subs(p)
-        done = apply_review(p, "reject", pend, reason=reason)
-        user_states[chat_id] = "main"
-        send_message(chat_id, f"{PEM['no']} <b>{CP[p][0]} — সব রিজেক্ট সম্পন্ন: {len(done)} টি!</b>", reply_markup=getMainMenu(chat_id), auto=False)
-        if done:
-            d, f = build_result_sheet(p, "reject", done)
-            send_document_bytes(chat_id, d, f, f"{CP[p][0]}_ALL_Rejected_{len(done)}")
+        p = state.split(":")[1]; reason = "" if text.strip().lower() == "skip" else text.strip()
+        done = apply_review(p, "reject", pending_subs(p), reason=reason); user_states[chat_id] = "main"
+        send_message(chat_id, f"{PEM['no']} সব রিজেক্ট সম্পন্ন: {len(done)} টি!", reply_markup=getMainMenu(chat_id), auto=False)
+        if done: d, f = build_result_sheet(p, "reject", done); send_document_bytes(chat_id, d, f, f"{CP[p][0]}_ALL_Rejected_{len(done)}")
         return
 
     elif state.startswith("admin_rj_user_reason:"):
-        _, p, uid_str = state.split(":")
-        uid = int(uid_str)
-        reason = "" if text.strip().lower() == "skip" else text.strip()
+        _, p, uid_str = state.split(":"); uid = int(uid_str); reason = "" if text.strip().lower() == "skip" else text.strip()
         u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
-        done = apply_review(p, "reject", u_subs, reason=reason)
-        user_states[chat_id] = "main"
+        done = apply_review(p, "reject", u_subs, reason=reason); user_states[chat_id] = "main"
         tg_un, tg_fn = _u_label(uid)
-        send_message(chat_id, f"{PEM['no']} <b>{html.escape(tg_fn)} ({tg_un})</b> এর <b>{len(done)} টি</b> কাজ রিজেক্ট/রিপোর্ট করা হয়েছে!", reply_markup=getMainMenu(chat_id), auto=False)
-        if done:
-            d, f = build_result_sheet(p, "reject", done)
-            send_document_bytes(chat_id, d, f, f"{CP[p][0]}_Rejected_{uid}")
+        send_message(chat_id, f"{PEM['no']} <b>{html.escape(tg_fn)} ({tg_un})</b> এর {len(done)} টি কাজ রিজেক্ট!", reply_markup=getMainMenu(chat_id), auto=False)
+        if done: d, f = build_result_sheet(p, "reject", done); send_document_bytes(chat_id, d, f, f"{CP[p][0]}_Rejected_{uid}")
         return
 
     elif state.startswith("admin_awaiting_cp:"):
@@ -1602,8 +1543,7 @@ def _handle_message(msg):
 
     elif state == "awaiting_ig_2fa":
         task = user_current_task.get(chat_id)
-        if not task or not valid_2fa(text):
-            send_message(chat_id, f"{PEM['no']} 2FA Key সঠিক নয়!", reply_markup=getCancelMenu()); return
+        if not task or not valid_2fa(text): send_message(chat_id, f"{PEM['no']} 2FA Key সঠিক নয়!", reply_markup=getCancelMenu()); return
         key = text.replace(" ", "").strip().upper()
         if any(x.get("key") == key and x.get("status") == "pending" for x in submissions):
             send_message(chat_id, f"{PEM['no']} এই 2FA Key টি ইতিমধ্যে পেন্ডিং আছে!", reply_markup=getCancelMenu()); return
@@ -1611,34 +1551,31 @@ def _handle_message(msg):
         if task.get("k") == "tw":
             live, nxt = totp_codes(key)
             copy_kb = {"inline_keyboard": [[{"text": f"📋 {live}", "copy_text": {"text": str(live)}}]]}
-            send_message(chat_id, f"{PEM['ok']} <b>2FA ঠিক আছে! নিচের বাটনে চাপ দিয়ে কোডটি কপি করুন:</b>", reply_markup=copy_kb, auto=False)
-            send_message(chat_id, f"{PEM['ok']} <b>নিচে আপনার Twitter অ্যাকাউন্টের কুকিজ পেস্ট করুন ⬇</b>", reply_markup=getCancelMenu(), auto=False)
+            send_message(chat_id, f"{PEM['ok']} <b>2FA ঠিক আছে!</b>", reply_markup=copy_kb, auto=False)
+            send_message(chat_id, f"{PEM['ok']} <b>নিচে Twitter কুকিজ পেস্ট করুন ⬇</b>", reply_markup=getCancelMenu(), auto=False)
             user_states[chat_id] = "awaiting_tw_cookies"; return
         live, nxt = totp_codes(key)
-        send_message(chat_id, f"{PEM['key']} কোড ১: <code>{live}</code>\nকোড ২: <code>{nxt}</code>\n\nসাবমিট করতে <b>{btn_label('done')}</b> বাটনে চাপ দিন।", reply_markup=getDoneMenu())
+        send_message(chat_id, f"{PEM['key']} কোড ১: <code>{live}</code>\nকোড ২: <code>{nxt}</code>\n\n<b>{btn_label('done')}</b> চাপুন।", reply_markup=getDoneMenu())
         user_states[chat_id] = "awaiting_confirm"; return
 
     elif state == "awaiting_tw_cookies":
         task = user_current_task.get(chat_id)
-        if len(text.strip()) < 20:
-            send_message(chat_id, f"{PEM['no']} সঠিক টুইটার কুকিজ দিন!", reply_markup=getCancelMenu()); return
+        if len(text.strip()) < 20: send_message(chat_id, f"{PEM['no']} সঠিক টুইটার কুকিজ দিন!", reply_markup=getCancelMenu()); return
         task["cookies"] = text.strip()
-        send_message(chat_id, f"{PEM['ok']} কুকিজ রেকর্ড হয়েছে! সাবমিট করতে <b>{btn_label('done')}</b> চাপুন।", reply_markup=getDoneMenu())
+        send_message(chat_id, f"{PEM['ok']} কুকিজ রেকর্ড হয়েছে! <b>{btn_label('done')}</b> চাপুন।", reply_markup=getDoneMenu())
         user_states[chat_id] = "awaiting_confirm"; return
 
     elif state == "awaiting_fb_uid":
         task = user_current_task.get(chat_id); uid = bn2en(text)
-        if not uid.isdigit() or not (9 <= len(uid) <= 16):
-            send_message(chat_id, f"{PEM['no']} সঠিক UID দিন!", reply_markup=getCancelMenu()); return
-        task["uid"] = uid; send_message(chat_id, f"{PEM['cookie']} আপনার Facebook <b>Cookies</b> পাঠান:", reply_markup=getCancelMenu())
+        if not uid.isdigit() or not (9 <= len(uid) <= 16): send_message(chat_id, f"{PEM['no']} সঠিক UID দিন!", reply_markup=getCancelMenu()); return
+        task["uid"] = uid; send_message(chat_id, f"{PEM['cookie']} Facebook <b>Cookies</b> পাঠান:", reply_markup=getCancelMenu())
         user_states[chat_id] = "awaiting_fb_cookies"; return
 
     elif state == "awaiting_fb_cookies":
         task = user_current_task.get(chat_id)
-        if validate_fb_cookies(text, task["uid"]) is False:
-            send_message(chat_id, f"{PEM['no']} সঠিক কুকিজ দিন!", reply_markup=getCancelMenu()); return
+        if validate_fb_cookies(text, task["uid"]) is False: send_message(chat_id, f"{PEM['no']} সঠিক কুকিজ দিন!", reply_markup=getCancelMenu()); return
         task["cookies"] = text.strip()
-        send_message(chat_id, f"{PEM['ok']} কুকিজ রেকর্ড হয়েছে! সাবমিট করতে <b>{btn_label('done')}</b> চাপুন।", reply_markup=getDoneMenu())
+        send_message(chat_id, f"{PEM['ok']} কুকিজ রেকর্ড হয়েছে! <b>{btn_label('done')}</b> চাপুন।", reply_markup=getDoneMenu())
         user_states[chat_id] = "awaiting_confirm"; return
 
     elif state == "awaiting_confirm":
@@ -1655,15 +1592,27 @@ def _handle_message(msg):
             send_message(chat_id, f"{PEM['wait']} আপনি আজকের বোনাস নিয়ে ফেলেছেন! {rem_h} ঘণ্টা পর আবার চেষ্টা করুন।", reply_markup=getMainMenu(chat_id))
         else:
             amt = float(admin_settings.get("daily_bonus", 1.0))
-            users[chat_id]["last_bonus"] = now; users[chat_id]["balance"] += amt; users[chat_id]["totalEarned"] += amt
+            users[chat_id]["last_bonus"] = now
+            users[chat_id]["balance"] += amt
+            users[chat_id]["totalEarned"] += amt
+            add_daily_earning(chat_id, amt)
             save_db()
             send_message(chat_id, f"{PEM['party']} অভিনন্দন! আপনি <b>৳{amt:g}</b> ডেইলি বোনাস পেয়েছেন!", reply_markup=getMainMenu(chat_id))
     elif is_btn(text, "leaderboard"):
-        top = sorted(users.values(), key=lambda x: x.get("totalEarned", 0), reverse=True)[:10]
-        msg_l = "🏆 <b>টপ ১০ আর্নার লিডারবোর্ড</b>\n━━━━━━━━━━━━━━━━\n"
-        for i, u in enumerate(top, 1):
-            nm = html.escape(str(u.get("first_name") or "User"))
-            msg_l += f"<b>{i}.</b> {nm} — <b>৳{u.get('totalEarned', 0):.2f}</b>\n"
+        sync_daily_leaderboard(force_save=True)
+        today_str = bd_today_str()
+        top = sorted(
+            [u for u in users.values() if float(u.get("dailyEarned", 0)) > 0],
+            key=lambda x: x.get("dailyEarned", 0),
+            reverse=True
+        )[:10]
+        msg_l = f"🏆 <b>আজকের টপ ১০ আর্নার ({today_str})</b>\n━━━━━━━━━━━━━━━━\n"
+        if not top:
+            msg_l += "আজ এখনো কারও আয় অ্যাপ্রুভ হয়নি।"
+        else:
+            for i, u in enumerate(top, 1):
+                nm = html.escape(str(u.get("first_name") or "User"))
+                msg_l += f"<b>{i}.</b> {nm} — <b>৳{float(u.get('dailyEarned', 0)):.2f}</b>\n"
         send_message(chat_id, msg_l, reply_markup=getMainMenu(chat_id))
     elif is_btn(text, "promo"):
         if not admin_settings.get("promo_on", True):
@@ -1671,8 +1620,7 @@ def _handle_message(msg):
         send_message(chat_id, "🎟 আপনার <b>প্রোমো কোডটি</b> লিখে পাঠান:", reply_markup=getCancelMenu())
         user_states[chat_id] = "awaiting_promo"
     elif is_btn(text, "proxy"):
-        stock = admin_settings.get("proxy_stock", [])
-        price = float(admin_settings.get("proxy_price", 10.0))
+        stock = admin_settings.get("proxy_stock", []); price = float(admin_settings.get("proxy_price", 10.0))
         kb = {"inline_keyboard": [[ib(f"🛒 প্রক্সি কিনুন (৳{price:g})", "buy_proxy")]]}
         send_message(chat_id, f"🛒 <b>অটো প্রক্সি শপ</b>\n━━━━━━━━━━━━━━━━\nদাম: <b>৳{price:g}</b>\nস্টকে আছে: <b>{len(stock)} টি</b>", reply_markup=kb)
     elif is_btn(text, "lang"):
@@ -1702,13 +1650,12 @@ def _handle_message(msg):
         send_message(chat_id, f"{PEM['ref']} <b>রেফারেল সিস্টেম</b>\nমোট রেফার: <b>{tot}</b>\nআয়: <b>{users[chat_id].get('refEarned', 0):g}৳</b>\nলিংক:\n{link}")
     elif is_btn(text, "support"):
         items = support_items()
-        if not items and admin_settings.get("supportUrl"):
-            items = [{"name": "Support", "v": admin_settings["supportUrl"]}]
+        if not items and admin_settings.get("supportUrl"): items = [{"name": "Support", "v": admin_settings["supportUrl"]}]
         if items:
             rows = [[{"text": x["name"], "url": x["v"]}] for x in items]
             send_message(chat_id, f"{PEM['msg']} সাপোর্টে যোগাযোগ করতে নিচের বাটনে ক্লিক করুন:", reply_markup={"inline_keyboard": rows}, auto=False)
         else:
-            send_message(chat_id, f"{PEM['warn']} বর্তমানে কোনো সাপোর্ট লিংক যুক্ত করা নেই। দয়া করে পরে চেষ্টা করুন।", reply_markup=getMainMenu(chat_id))
+            send_message(chat_id, f"{PEM['warn']} বর্তমানে কোনো সাপোর্ট লিংক যুক্ত করা নেই।", reply_markup=getMainMenu(chat_id))
     elif is_btn(text, "newuser"):
         rows = []
         if admin_settings.get("newUserFb"): rows.append([ib("Facebook Video", "nu:fb")])
@@ -1716,11 +1663,7 @@ def _handle_message(msg):
         send_message(chat_id, "▶️ <b>টিউটোরিয়াল ভিডিও নির্বাচন করুন:</b>", reply_markup={"inline_keyboard": rows} if rows else None)
     elif is_btn(text, "admin_panel") and is_admin(chat_id):
         ADMIN_MODE[chat_id] = "home"
-        send_message(chat_id, (
-            f"{PEM['admin']} <b>Admin Panel</b>\n"
-            f"🆔 আপনার Admin ID: <code>{chat_id}</code>\n"
-            f"👥 মোট ইউজার: <b>{len(users)} জন</b>"
-        ), reply_markup=getAdminReplyMenu(chat_id), auto=False)
+        send_message(chat_id, f"{PEM['admin']} <b>Admin Panel</b>\n🆔 Admin ID: <code>{chat_id}</code>\n👥 মোট ইউজার: <b>{len(users)} জন</b>", reply_markup=getAdminReplyMenu(chat_id), auto=False)
     elif is_task(text, "tw_task"): start_task(chat_id, "tw")
     elif is_task(text, "ig_task"): start_task(chat_id, "ig")
     elif is_task(text, "fb_task"): start_task(chat_id, "fb")
@@ -1728,26 +1671,16 @@ def _handle_message(msg):
         _, ct = find_custom_task_by_text(text)
         lim = int(admin_settings.get("daily_task_limit", 0))
         if lim > 0 and today_user_tasks(chat_id) >= lim:
-            send_message(chat_id, f"{PEM['warn']} আপনার আজকের কাজের লিমিট ({lim} টি) শেষ! আগামীকাল আবার কাজ করুন।", reply_markup=getMainMenu(chat_id))
-            return
+            send_message(chat_id, f"{PEM['warn']} আপনার আজকের কাজের লিমিট ({lim} টি) শেষ!", reply_markup=getMainMenu(chat_id)); return
         user_current_task[chat_id] = {"k": "custom", "platform": ct["name"], "reward": float(ct.get("rate", 0))}
         user_states[chat_id] = "awaiting_custom_task_proof"
-        txt = (
-            f"📌 <b>{html.escape(ct['name'])}</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━━\n"
-            f"💰 রেট: <b>৳{float(ct.get('rate', 0)):.2f}</b>\n\n"
-            f"📝 নির্দেশনা:\n{html.escape(ct.get('desc', ''))}\n"
-            f"━━━━━━━━━━━━━━━━━━━━━\n"
-            f"কাজটি সম্পন্ন করে আপনার <b>প্রুফ / ইউজারনেম / আইডি</b> লিখে নিচে পাঠান:"
-        )
-        send_message(chat_id, txt, reply_markup=getCancelMenu(), auto=False)
+        send_message(chat_id, f"📌 <b>{html.escape(ct['name'])}</b>\n💰 রেট: <b>৳{float(ct.get('rate', 0)):.2f}</b>\n\n{html.escape(ct.get('desc', ''))}", reply_markup=getCancelMenu(), auto=False)
     elif is_btn(text, "set2fa"):
-        send_message(chat_id, f"{PEM['key']} <b>2FA Key টি দিন:</b>", reply_markup=getCancelMenu())
-        user_states[chat_id] = "awaiting_ig_2fa"
+        send_message(chat_id, f"{PEM['key']} <b>2FA Key টি দিন:</b>", reply_markup=getCancelMenu()); user_states[chat_id] = "awaiting_ig_2fa"
     elif is_btn(text, "send_uid"):
-        send_message(chat_id, f"{PEM['user']} <b>UID</b> টি লিখে পাঠান:", reply_markup=getCancelMenu())
-        user_states[chat_id] = "awaiting_fb_uid"
-    elif is_btn(text, "back"): send_message(chat_id, "Main menu", reply_markup=getMainMenu(chat_id))
+        send_message(chat_id, f"{PEM['user']} <b>UID</b> টি লিখে পাঠান:", reply_markup=getCancelMenu()); user_states[chat_id] = "awaiting_fb_uid"
+    elif is_btn(text, "back"):
+        send_message(chat_id, "Main menu", reply_markup=getMainMenu(chat_id))
 
 # --- Callback Handler ---
 def _handle_callback(call):
@@ -1758,13 +1691,11 @@ def _handle_callback(call):
     if is_banned(chat_id): answer_callback(call["id"], "You are banned!", show_alert=True); return
 
     if data == "buy_proxy":
-        stock = admin_settings.get("proxy_stock", [])
-        price = float(admin_settings.get("proxy_price", 10.0))
+        stock = admin_settings.get("proxy_stock", []); price = float(admin_settings.get("proxy_price", 10.0))
         if not stock: answer_callback(call["id"], "স্টকে প্রক্সি নেই!", show_alert=True); return
         if users[chat_id]["balance"] < price: answer_callback(call["id"], f"পর্যাপ্ত ব্যালেন্স নেই! (দাম: ৳{price:g})", show_alert=True); return
-        users[chat_id]["balance"] -= price
-        px = stock.pop(0); save_db()
-        send_message(chat_id, f"✅ <b>প্রক্সি কেনা সফল হয়েছে!</b>\n\n🔑 আপনার প্রক্সি:\n<code>{html.escape(px)}</code>")
+        users[chat_id]["balance"] -= price; px = stock.pop(0); save_db()
+        send_message(chat_id, f"✅ <b>প্রক্সি কেনা সফল হয়েছে!</b>\n\n<code>{html.escape(px)}</code>")
         answer_callback(call["id"], "সফল!"); return
 
     if data.startswith("setlang:"):
@@ -1778,9 +1709,8 @@ def _handle_callback(call):
     if data == "my_history":
         u_subs = [x for x in submissions if x["userId"] == chat_id][-15:]
         if not u_subs:
-            send_message(chat_id, "📜 আপনার এখনো কোনো কাজের হিস্ট্রি নেই।", reply_markup=getMainMenu(chat_id))
-            answer_callback(call["id"]); return
-        msg_h = "📜 <b>আপনার সর্বশেষ কাজের হিস্ট্রি (সর্বোচ্চ ১৫টি):</b>\n━━━━━━━━━━━━━━━━\n"
+            send_message(chat_id, "📜 আপনার এখনো কোনো কাজের হিস্ট্রি নেই।", reply_markup=getMainMenu(chat_id)); answer_callback(call["id"]); return
+        msg_h = "📜 <b>আপনার সর্বশেষ কাজের হিস্ট্রি:</b>\n━━━━━━━━━━━━━━━━\n"
         for s_ in reversed(u_subs):
             st = s_.get("status", "pending")
             ico = "✅" if st == "approved" else ("❌" if st == "rejected" else "⏳")
@@ -1788,8 +1718,8 @@ def _handle_callback(call):
             plat = html.escape(s_.get("platform", ""))
             r_txt = f" — <i>{html.escape(s_['reject_reason'])}</i>" if st == "rejected" and s_.get("reject_reason") else ""
             msg_h += f"{ico} <b>{plat}</b> | <code>{ident}</code> | ৳{s_.get('reward', 0):g}{r_txt}\n"
-        send_message(chat_id, msg_h, auto=False)
-        answer_callback(call["id"]); return
+        send_message(chat_id, msg_h, auto=False); answer_callback(call["id"]); return
+
     if data == "check_sub":
         if check_force_sub(chat_id): delete_message(chat_id, msg_id); send_message(chat_id, "✅ Verified!", reply_markup=getMainMenu(chat_id))
         else: answer_callback(call["id"], "Join first!", show_alert=True)
@@ -1802,174 +1732,77 @@ def _handle_callback(call):
     if not is_admin(chat_id): answer_callback(call["id"], "Not authorized.", show_alert=True); return
 
     if data in ("admin_support", "admin_channel"):
-        kind = "sp" if data == "admin_support" else "ch"
-        t, kb = link_menu(kind)
+        kind = "sp" if data == "admin_support" else "ch"; t, kb = link_menu(kind)
         if msg_id: edit_message(chat_id, msg_id, t, reply_markup=kb)
         else: send_message(chat_id, t, reply_markup=kb, auto=False)
         answer_callback(call["id"])
-
     elif data in ("sp_add", "ch_add"):
-        kind = "sp" if data == "sp_add" else "ch"
-        user_states[chat_id] = f"admin_link_add:{kind}"
-        prompt = "সাপোর্ট লিংক বা @username পাঠান (যেমন: <code>@MySupport</code> বা <code>https://t.me/MySupport</code>):" if kind == "sp" else "চ্যানেলের @username পাঠান (যেমন: <code>@MyChannel</code>):"
-        send_message(chat_id, prompt, reply_markup=getCancelMenu(), auto=False)
-        answer_callback(call["id"])
-
+        kind = "sp" if data == "sp_add" else "ch"; user_states[chat_id] = f"admin_link_add:{kind}"
+        send_message(chat_id, "লিংক বা @username পাঠান:", reply_markup=getCancelMenu(), auto=False); answer_callback(call["id"])
     elif data.startswith(("sp_i:", "ch_i:")):
-        kind, idx = data.split("_i:"); idx = int(idx)
-        t, kb = link_detail(kind, idx)
-        edit_message(chat_id, msg_id, t, reply_markup=kb)
-        answer_callback(call["id"])
-
+        kind, idx = data.split("_i:"); t, kb = link_detail(kind, int(idx)); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"])
     elif data.startswith(("sp_n:", "ch_n:")):
-        kind, idx = data.split("_n:")
-        user_states[chat_id] = f"admin_link_name:{kind}:{idx}"
-        send_message(chat_id, "নতুন নাম লিখুন:", reply_markup=getCancelMenu())
-        answer_callback(call["id"])
-
+        kind, idx = data.split("_n:"); user_states[chat_id] = f"admin_link_name:{kind}:{idx}"; send_message(chat_id, "নতুন নাম লিখুন:", reply_markup=getCancelMenu()); answer_callback(call["id"])
     elif data.startswith(("sp_e:", "ch_e:")):
-        kind, idx = data.split("_e:")
-        user_states[chat_id] = f"admin_link_edit:{kind}:{idx}"
-        send_message(chat_id, "নতুন লিংক বা @username লিখুন:", reply_markup=getCancelMenu())
-        answer_callback(call["id"])
-
+        kind, idx = data.split("_e:"); user_states[chat_id] = f"admin_link_edit:{kind}:{idx}"; send_message(chat_id, "নতুন লিংক লিখুন:", reply_markup=getCancelMenu()); answer_callback(call["id"])
     elif data.startswith(("sp_d:", "ch_d:")):
         kind, idx = data.split("_d:"); idx = int(idx)
         items = join_channel_items() if kind == "ch" else support_items()
-        if idx < len(items):
-            items.pop(idx)
-            save_db()
-        t, kb = link_menu(kind)
-        edit_message(chat_id, msg_id, t, reply_markup=kb)
-        answer_callback(call["id"], "ডিলিট করা হয়েছে!", show_alert=True)
-
+        if idx < len(items): items.pop(idx); save_db()
+        t, kb = link_menu(kind); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"], "ডিলিট হয়েছে!", show_alert=True)
     elif data == "admin_maint":
         admin_settings["maintenance"] = not admin_settings.get("maintenance", False); save_db()
-        st = "ON (বট সাময়িকভাবে বন্ধ)" if admin_settings["maintenance"] else "OFF (বট চালু আছে)"
-        kb = {"inline_keyboard": [[ib("🟢 বট চালু করুন (OFF)" if admin_settings["maintenance"] else "🔴 মেইনটেন্যান্স চালু করুন (ON)", "admin_maint")]]}
-        if msg_id: edit_message(chat_id, msg_id, f"🔧 <b>মেইনটেন্যান্স মোড এখন: {st}</b>", reply_markup=kb)
-        else: send_message(chat_id, f"🔧 <b>মেইনটেন্যান্স মোড এখন: {st}</b>", reply_markup=kb)
+        st = "ON" if admin_settings["maintenance"] else "OFF"
+        kb = {"inline_keyboard": [[ib("🟢 চালু করুন" if admin_settings["maintenance"] else "🔴 মেইনটেন্যান্স চালু করুন", "admin_maint")]]}
+        if msg_id: edit_message(chat_id, msg_id, f"🔧 মেইনটেন্যান্স: <b>{st}</b>", reply_markup=kb)
+        else: send_message(chat_id, f"🔧 মেইনটেন্যান্স: <b>{st}</b>", reply_markup=kb)
         answer_callback(call["id"], "Updated!")
-
     elif data in ("admin_bonus_limits", "tog_db"):
-        if data == "tog_db":
-            admin_settings["daily_bonus_on"] = not admin_settings.get("daily_bonus_on", True)
-            save_db()
+        if data == "tog_db": admin_settings["daily_bonus_on"] = not admin_settings.get("daily_bonus_on", True); save_db()
         on = admin_settings.get("daily_bonus_on", True)
-        kb = {"inline_keyboard": [
-            [ib("💰 ডেইলি বোনাস সেট", "set_db_amt")],
-            [ib("🚦 ডেইলি টাস্ক লিমিট সেট", "set_dt_lim")],
-            [ib(f"ডেইলি বোনাস: {'🟢 ON (দেখাবে)' if on else '🔴 OFF (লুকানো)'}", "tog_db")]
-        ]}
-        txt = f"🎁 <b>ডেইলি বোনাস:</b> {'ON (হোম পেজে দেখাবে)' if on else 'OFF (হোম পেজ থেকে লুকানো)'} (৳{admin_settings.get('daily_bonus', 1)})\n🚦 <b>টাস্ক লিমিট:</b> {admin_settings.get('daily_task_limit', 0)} (0 = আনলিমিটেড)"
-        if data == "tog_db" and msg_id:
-            edit_message(chat_id, msg_id, txt, reply_markup=kb)
-        else:
-            send_message(chat_id, txt, reply_markup=kb)
-        answer_callback(call["id"], "Updated!" if data == "tog_db" else "")
-
-    elif data == "set_db_amt":
-        send_message(chat_id, "ডেইলি বোনাসের পরিমাণ লিখুন:", reply_markup=getCancelMenu())
-        user_states[chat_id] = "admin_awaiting_bonus_amt"; answer_callback(call["id"])
-
-    elif data == "set_dt_lim":
-        send_message(chat_id, "একজন ইউজার দিনে সর্বোচ্চ কয়টি কাজ করতে পারবে লিখুন (0 দিলে আনলিমিটেড):", reply_markup=getCancelMenu())
-        user_states[chat_id] = "admin_awaiting_task_limit"; answer_callback(call["id"])
-
+        kb = {"inline_keyboard": [[ib("💰 ডেইলি বোনাস সেট", "set_db_amt")], [ib("🚦 ডেইলি টাস্ক লিমিট সেট", "set_dt_lim")], [ib(f"ডেইলি বোনাস: {'🟢 ON' if on else '🔴 OFF'}", "tog_db")]]}
+        txt = f"🎁 ডেইলি বোনাস: {'ON' if on else 'OFF'} (৳{admin_settings.get('daily_bonus', 1)})"
+        if data == "tog_db" and msg_id: edit_message(chat_id, msg_id, txt, reply_markup=kb)
+        else: send_message(chat_id, txt, reply_markup=kb)
+        answer_callback(call["id"])
+    elif data == "set_db_amt": send_message(chat_id, "ডেইলি বোনাস লিখুন:", reply_markup=getCancelMenu()); user_states[chat_id] = "admin_awaiting_bonus_amt"; answer_callback(call["id"])
+    elif data == "set_dt_lim": send_message(chat_id, "টাস্ক লিমিট লিখুন:", reply_markup=getCancelMenu()); user_states[chat_id] = "admin_awaiting_task_limit"; answer_callback(call["id"])
     elif data in ("admin_promo", "tog_promo"):
-        if data == "tog_promo":
-            admin_settings["promo_on"] = not admin_settings.get("promo_on", True)
-            save_db()
-        on = admin_settings.get("promo_on", True)
-        cnt = len(admin_settings.get("promo_codes", {}))
-        kb = {"inline_keyboard": [
-            [ib("➕ নতুন প্রোমো কোড তৈরি", "promo_create")],
-            [ib(f"প্রোমো কোড: {'🟢 ON (দেখাবে)' if on else '🔴 OFF (লুকানো)'}", "tog_promo")]
-        ]}
-        txt = f"🎟 <b>প্রোমো কোড সিস্টেম:</b> {'ON (হোম পেজে দেখাবে)' if on else 'OFF (হোম পেজ থেকে লুকানো)'}\nমোট তৈরি করা কোড: <b>{cnt} টি</b>"
-        if data == "tog_promo" and msg_id:
-            edit_message(chat_id, msg_id, txt, reply_markup=kb)
-        else:
-            send_message(chat_id, txt, reply_markup=kb)
-        answer_callback(call["id"], "Updated!" if data == "tog_promo" else "")
-
-    elif data == "promo_create":
-        send_message(chat_id, "নতুন প্রোমো কোড তৈরি করতে পাঠান:\n<code>CODE AMOUNT LIMIT</code>\nযেমন: <code>EID2026 5 20</code>", reply_markup=getCancelMenu())
-        user_states[chat_id] = "admin_awaiting_promo_create"; answer_callback(call["id"])
-
+        if data == "tog_promo": admin_settings["promo_on"] = not admin_settings.get("promo_on", True); save_db()
+        on = admin_settings.get("promo_on", True); cnt = len(admin_settings.get("promo_codes", {}))
+        kb = {"inline_keyboard": [[ib("➕ নতুন প্রোমো কোড তৈরি", "promo_create")], [ib(f"প্রোমো কোড: {'🟢 ON' if on else '🔴 OFF'}", "tog_promo")]]}
+        txt = f"🎟 প্রোমো কোড: {'ON' if on else 'OFF'} | মোট: {cnt}"
+        if data == "tog_promo" and msg_id: edit_message(chat_id, msg_id, txt, reply_markup=kb)
+        else: send_message(chat_id, txt, reply_markup=kb)
+        answer_callback(call["id"])
+    elif data == "promo_create": send_message(chat_id, "<code>CODE AMOUNT LIMIT</code>", reply_markup=getCancelMenu()); user_states[chat_id] = "admin_awaiting_promo_create"; answer_callback(call["id"])
     elif data == "admin_proxy":
         kb = [[ib("➕ প্রক্সি স্টক যোগ", "px_add")], [ib("💰 প্রক্সির দাম সেট", "px_price")]]
-        send_message(chat_id, f"🛒 স্টক: {len(admin_settings.get('proxy_stock', []))} টি\nদাম: ৳{admin_settings.get('proxy_price', 10)}", reply_markup={"inline_keyboard": kb})
-        answer_callback(call["id"])
-    elif data == "px_add": send_message(chat_id, "প্রতি লাইনে একটি করে প্রক্সি লিখে পাঠান:", reply_markup=getCancelMenu()); user_states[chat_id] = "admin_awaiting_proxy_add"; answer_callback(call["id"])
-    elif data == "px_price": send_message(chat_id, "একটি প্রক্সির দাম লিখুন:", reply_markup=getCancelMenu()); user_states[chat_id] = "admin_awaiting_proxy_price"; answer_callback(call["id"])
-    elif data == "admin_proof":
-        send_message(chat_id, "পেমেন্ট প্রুফ চ্যানেলের @username পাঠান:", reply_markup=getCancelMenu()); user_states[chat_id] = "admin_awaiting_proof_ch"; answer_callback(call["id"])
-
-    elif data == "admin_usersearch":
-        send_message(chat_id, "ইউজারের ID বা @username পাঠান:", reply_markup=getCancelMenu())
-        user_states[chat_id] = "admin_awaiting_usersearch"; answer_callback(call["id"])
+        send_message(chat_id, f"🛒 স্টক: {len(admin_settings.get('proxy_stock', []))} | দাম: ৳{admin_settings.get('proxy_price', 10)}", reply_markup={"inline_keyboard": kb}); answer_callback(call["id"])
+    elif data == "px_add": send_message(chat_id, "প্রক্সি দিন:", reply_markup=getCancelMenu()); user_states[chat_id] = "admin_awaiting_proxy_add"; answer_callback(call["id"])
+    elif data == "px_price": send_message(chat_id, "দাম দিন:", reply_markup=getCancelMenu()); user_states[chat_id] = "admin_awaiting_proxy_price"; answer_callback(call["id"])
+    elif data == "admin_proof": send_message(chat_id, "চ্যানেল @username দিন:", reply_markup=getCancelMenu()); user_states[chat_id] = "admin_awaiting_proof_ch"; answer_callback(call["id"])
+    elif data == "admin_usersearch": send_message(chat_id, "ID বা @username দিন:", reply_markup=getCancelMenu()); user_states[chat_id] = "admin_awaiting_usersearch"; answer_callback(call["id"])
     elif data.startswith(("ub_add:", "ub_sub:", "ub_ban:")):
-        op, uid_str = data.split(":", 1)
-        uid = int(uid_str)
-        if uid not in users:
-            answer_callback(call["id"], "ইউজার পাওয়া যায়নি!", show_alert=True)
-            return
+        op, uid_str = data.split(":", 1); uid = int(uid_str)
+        if uid not in users: answer_callback(call["id"], "ইউজার পাওয়া যায়নি!", show_alert=True); return
         if op == "ub_ban":
-            if str(uid) == str(ADMIN_ID):
-                answer_callback(call["id"], "মেইন অ্যাডমিনকে ব্যান করা যাবে না!", show_alert=True)
-                return
-            current_ban = bool(users[uid].get("banned", False))
-            users[uid]["banned"] = not current_ban
+            if str(uid) == str(ADMIN_ID): answer_callback(call["id"], "মেইন অ্যাডমিনকে ব্যান করা যাবে না!", show_alert=True); return
+            users[uid]["banned"] = not bool(users[uid].get("banned", False))
+            if not users[uid]["banned"]: users[uid]["strikes"] = 0
             save_db()
-            if users[uid]["banned"]:
-                send_message(uid, f"{PEM['ban']} <b>আপনাকে বট থেকে ব্যান করা হয়েছে!</b>")
-                answer_callback(call["id"], "ইউজারকে ব্যান করা হয়েছে!", show_alert=True)
-            else:
-                users[uid]["strikes"] = 0
-                save_db()
-                send_message(uid, f"{PEM['ok']} <b>আপনাকে আনব্যান করা হয়েছে! এখন আবার কাজ করতে পারবেন।</b>")
-                answer_callback(call["id"], "ইউজারকে আনব্যান করা হয়েছে!", show_alert=True)
+            send_message(uid, f"{PEM['ban']} <b>ব্যান করা হয়েছে!</b>" if users[uid]["banned"] else f"{PEM['ok']} <b>আনব্যান করা হয়েছে!</b>")
             t, kb = usr_info(uid)
-            res = edit_message(chat_id, msg_id, t, reply_markup=kb)
-            if not res.get("ok"):
-                send_message(chat_id, t, reply_markup=kb)
+            if not edit_message(chat_id, msg_id, t, reply_markup=kb).get("ok"): send_message(chat_id, t, reply_markup=kb)
+            answer_callback(call["id"], "Updated!", show_alert=True)
         else:
-            mode = "add" if op == "ub_add" else "sub"
             send_message(chat_id, "টাকার পরিমাণ লিখুন:", reply_markup=getCancelMenu())
-            user_states[chat_id] = f"admin_ub_amt:{mode}:{uid}"
-            answer_callback(call["id"])
-
+            user_states[chat_id] = f"admin_ub_amt:{'add' if op == 'ub_add' else 'sub'}:{uid}"; answer_callback(call["id"])
     elif data == "admin_users":
         total_bal = sum(u.get("balance", 0) for u in users.values())
-        header = (
-            f"📊 <b>বটের মোট স্ট্যাটাস</b>\n"
-            f"━━━━━━━━━━━━━━━━\n"
-            f"🆔 আপনার Admin ID: <code>{chat_id}</code>\n"
-            f"👥 মোট ইউজার: <b>{len(users)} জন</b>\n"
-            f"📝 মোট কাজ: <b>{len(submissions)} টি</b>\n"
-            f"💰 মোট ব্যালেন্স: <b>৳{total_bal:.2f}</b>\n\n"
-            f"<b>📋 সব ইউজারের UID তালিকা:</b>\n"
-        )
-        lines = []
-        for i, (uid, u) in enumerate(users.items(), 1):
-            nm = html.escape(str(u.get("first_name") or "User"))
-            st = "🚫" if u.get("banned") else "✅"
-            lines.append(f"{i}. {st} {nm} — <code>{uid}</code> (৳{u.get('balance', 0):g})")
-
-        if not lines:
-            send_message(chat_id, header + "কোনো ইউজার নেই।", auto=False)
-        else:
-            chunk = header
-            for ln in lines:
-                if len(chunk) + len(ln) > 3800:
-                    send_message(chat_id, chunk, auto=False)
-                    chunk = ""
-                chunk += ln + "\n"
-            if chunk:
-                send_message(chat_id, chunk, auto=False)
-        answer_callback(call["id"])
-
+        header = f"📊 <b>স্ট্যাটাস</b>\n👥 ইউজার: <b>{len(users)}</b> | 📝 কাজ: <b>{len(submissions)}</b> | 💰 ব্যালেন্স: <b>৳{total_bal:.2f}</b>\n\n"
+        lines = [f"{i}. {'🚫' if u.get('banned') else '✅'} {html.escape(str(u.get('first_name') or 'User'))} — <code>{uid}</code> (৳{u.get('balance', 0):g})" for i, (uid, u) in enumerate(users.items(), 1)]
+        send_message(chat_id, header + ("\n".join(lines[:100]) if lines else "কোনো ইউজার নেই।"), auto=False); answer_callback(call["id"])
     elif data == "admin_broadcast": send_message(chat_id, "মেসেজ লিখুন:"); user_states[chat_id] = "admin_awaiting_broadcast"; answer_callback(call["id"])
     elif data == "admin_cp": edit_message(chat_id, msg_id, "🎛 <b>Control Panel</b>", reply_markup=cp_home_kb()); answer_callback(call["id"])
     elif data.startswith("cp:"): p = data.split(":")[1]; edit_message(chat_id, msg_id, f"<b>{CP[p][0]}</b>\nPending: {len(pending_subs(p))}", reply_markup=cp_kb(p)); answer_callback(call["id"])
@@ -1977,419 +1810,169 @@ def _handle_callback(call):
         p = data.split(":")[1]; subs = pending_subs(p)
         if not subs: answer_callback(call["id"], "No pending!", show_alert=True); return
         d, f = build_pending_sheet(p, subs); send_document_bytes(chat_id, d, f, f"{CP[p][0]} pending"); answer_callback(call["id"])
-
     elif data.startswith("cp_u:"):
-        p = data.split(":")[1]
-        pend = pending_subs(p)
-        if not pend:
-            answer_callback(call["id"], "কোনো পেন্ডিং কাজ নেই!", show_alert=True)
-            return
+        p = data.split(":")[1]; pend = pending_subs(p)
+        if not pend: answer_callback(call["id"], "কোনো পেন্ডিং কাজ নেই!", show_alert=True); return
         counts = {}
-        for s_ in pend:
-            uid = s_["userId"]
-            counts[uid] = counts.get(uid, 0) + 1
-        rows = []
-        for uid, cnt in counts.items():
-            tg_un, tg_fn = _u_label(uid)
-            label = f"{tg_fn} ({tg_un}) — {cnt} টি" if tg_un != "No Username" else f"{tg_fn} [{uid}] — {cnt} টি"
-            rows.append([ib(label[:60], f"cp_udl:{p}:{uid}", "5352861489541714456")])
+        for s_ in pend: counts[s_["userId"]] = counts.get(s_["userId"], 0) + 1
+        rows = [[ib(f"{_u_label(uid)[1]} — {cnt} টি"[:60], f"cp_udl:{p}:{uid}", "5352861489541714456")] for uid, cnt in counts.items()]
         rows.append([ib("🔙 Back", f"cp:{p}", "6109360506319935223")])
-        edit_message(chat_id, msg_id, f"👤 <b>{CP[p][0]} — ইউজার অনুযায়ী পেন্ডিং ফাইল:</b>\nযেকোনো ইউজারের নামে চাপ দিয়ে তার ফাইল ডাউনলোড, অ্যাপ্রুভ অথবা রিপোর্ট (রিজেক্ট) করুন:", reply_markup={"inline_keyboard": rows})
-        answer_callback(call["id"])
-
+        edit_message(chat_id, msg_id, f"👤 <b>{CP[p][0]} — ইউজার অনুযায়ী পেন্ডিং:</b>", reply_markup={"inline_keyboard": rows}); answer_callback(call["id"])
     elif data.startswith("cp_udl:"):
-        _, p, uid_str = data.split(":")
-        uid = int(uid_str)
+        _, p, uid_str = data.split(":"); uid = int(uid_str)
         u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
-        if not u_subs:
-            answer_callback(call["id"], "এই ইউজারের আর কোনো পেন্ডিং কাজ নেই!", show_alert=True)
-            return
+        if not u_subs: answer_callback(call["id"], "কোনো পেন্ডিং কাজ নেই!", show_alert=True); return
         tg_un, tg_fn = _u_label(uid)
         kb = {"inline_keyboard": [
-            [ib("📥 Download File (শুধু এই ইউজার)", f"cp_ufile:{p}:{uid}", "5352721946054268944")],
-            [
-                ib("🔍 একটি করে দেখুন", f"cp_urev:{p}:{uid}:0", "6188447235244562676"),
-                ib("☑️ সিলেক্ট করে রিজেক্ট", f"cp_usel:{p}:{uid}:0", "6336942465328616971"),
-            ],
-            [ib("✅ Approve ALL", f"cp_uap:{p}:{uid}", "6336942465328616971"), ib("❌ Reject ALL (Report)", f"cp_urj:{p}:{uid}", "6052869226677410910")],
-            [ib("🔙 Back", f"cp_u:{p}", "6109360506319935223")]
+            [ib("📥 Download File", f"cp_ufile:{p}:{uid}", "5352721946054268944")],
+            [ib("🔍 একটি করে দেখুন", f"cp_urev:{p}:{uid}:0", "6188447235244562676"), ib("☑️ সিলেক্ট করে রিজেক্ট", f"cp_usel:{p}:{uid}:0", "6336942465328616971")],
+            [ib("✅ Approve ALL", f"cp_uap:{p}:{uid}"), ib("❌ Reject ALL", f"cp_urj:{p}:{uid}")],
+            [ib("🔙 Back", f"cp_u:{p}")]
         ]}
-        txt = (
-            f"👤 <b>ইউজার:</b> {html.escape(tg_fn)} ({tg_un})\n"
-            f"🆔 <b>User ID:</b> <code>{uid}</code>\n"
-            f"📌 <b>কাজ:</b> {CP[p][0]}\n"
-            f"⏳ <b>মোট পেন্ডিং:</b> {len(u_subs)} টি\n\n"
-            f"নিচে থেকে ফাইল ডাউনলোড, অ্যাপ্রুভ অথবা রিপোর্ট (রিজেক্ট) করুন:"
-        )
-        edit_message(chat_id, msg_id, txt, reply_markup=kb)
-        answer_callback(call["id"])
-
+        edit_message(chat_id, msg_id, f"👤 <b>{html.escape(tg_fn)}</b> | Pending: <b>{len(u_subs)}</b>", reply_markup=kb); answer_callback(call["id"])
     elif data.startswith("cp_ufile:"):
-        _, p, uid_str = data.split(":")
-        uid = int(uid_str)
-        u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
-        if not u_subs:
-            answer_callback(call["id"], "এই ইউজারের কোনো পেন্ডিং কাজ নেই!", show_alert=True)
-            return
-        tg_un, tg_fn = _u_label(uid)
-        safe_name = re.sub(r"[^A-Za-z0-9_]", "", tg_un if tg_un != "No Username" else str(uid))
-        d, f = build_pending_sheet(p, u_subs, file_prefix=f"{CP[p][0]}_{safe_name}_Pending")
-        send_document_bytes(chat_id, d, f, f"👤 {tg_fn} ({tg_un}) | ID: {uid} | মোট: {len(u_subs)} টি")
-        answer_callback(call["id"], "ফাইল পাঠানো হয়েছে!")
-
+        _, p, uid_str = data.split(":"); uid = int(uid_str); u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
+        if not u_subs: answer_callback(call["id"], "কোনো পেন্ডিং কাজ নেই!", show_alert=True); return
+        d, f = build_pending_sheet(p, u_subs, file_prefix=f"{CP[p][0]}_{uid}_Pending"); send_document_bytes(chat_id, d, f, f"ID: {uid}"); answer_callback(call["id"], "পাঠানো হয়েছে!")
     elif data.startswith("cp_uap:"):
-        _, p, uid_str = data.split(":")
-        uid = int(uid_str)
-        u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
-        if not u_subs:
-            answer_callback(call["id"], "এই ইউজারের কোনো পেন্ডিং কাজ নেই!", show_alert=True)
-            return
+        _, p, uid_str = data.split(":"); uid = int(uid_str); u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
+        if not u_subs: answer_callback(call["id"], "কোনো পেন্ডিং কাজ নেই!", show_alert=True); return
         done = apply_review(p, "accept", u_subs)
-        tg_un, tg_fn = _u_label(uid)
-        send_message(chat_id, f"{PEM['ok']} <b>{html.escape(tg_fn)} ({tg_un})</b> এর <b>{len(done)} টি</b> {CP[p][0]} কাজ অ্যাপ্রুভ করা হয়েছে!", auto=False)
-        if done:
-            d, f = build_result_sheet(p, "accept", done)
-            send_document_bytes(chat_id, d, f, f"{CP[p][0]}_Approved_{uid}")
-        edit_message(chat_id, msg_id, f"✅ অ্যাপ্রুভ সম্পন্ন ({len(done)} টি)।", reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]})
-        answer_callback(call["id"], "অ্যাপ্রুভ সফল!")
-
+        if done: d, f = build_result_sheet(p, "accept", done); send_document_bytes(chat_id, d, f, f"{CP[p][0]}_Approved_{uid}")
+        edit_message(chat_id, msg_id, f"✅ অ্যাপ্রুভ সম্পন্ন ({len(done)} টি)।", reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]}); answer_callback(call["id"], "সফল!")
     elif data.startswith("cp_urj:"):
-        _, p, uid_str = data.split(":")
-        uid = int(uid_str)
-        u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
-        if not u_subs:
-            answer_callback(call["id"], "এই ইউজারের কোনো পেন্ডিং কাজ নেই!", show_alert=True)
-            return
-        tg_un, tg_fn = _u_label(uid)
+        _, p, uid_str = data.split(":"); uid = int(uid_str)
         user_states[chat_id] = f"admin_rj_user_reason:{p}:{uid}"
-        send_message(chat_id, f"📝 <b>{html.escape(tg_fn)} ({tg_un})</b> এর <b>{len(u_subs)} টি</b> কাজ রিজেক্ট/রিপোর্ট করার <b>কারণ</b> লিখে পাঠান (কারণ না দিতে চাইলে <code>skip</code> লিখুন):", reply_markup=getCancelMenu(), auto=False)
-        answer_callback(call["id"])
-
+        send_message(chat_id, "রিজেক্ট করার কারণ লিখুন (বা <code>skip</code>):", reply_markup=getCancelMenu(), auto=False); answer_callback(call["id"])
     elif data.startswith("cp_urev:"):
-        _, p, uid_str, idx_str = data.split(":")
-        uid, idx = int(uid_str), int(idx_str)
+        _, p, uid_str, idx_str = data.split(":"); uid, idx = int(uid_str), int(idx_str)
         u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
-        if not u_subs:
-            edit_message(chat_id, msg_id, "✅ এই ইউজারের সব পেন্ডিং অ্যাকাউন্ট রিভিউ শেষ হয়েছে!", reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]})
-            answer_callback(call["id"]); return
-
-        draft_key = f"draft_{p}_{uid}"
-        drafts = user_temp_data.setdefault(chat_id, {}).setdefault(draft_key, {})
-
-        idx = max(0, min(idx, len(u_subs) - 1))
-        s_ = u_subs[idx]
-        ident = sub_ident(s_)
-        pw = s_.get("password", "")
-        if p == "tw":
-            extra = f"\n🔐 2FA: <code>{html.escape(s_.get('key', ''))}</code>\n🍪 Cookies: <code>{html.escape(str(s_.get('cookies', ''))[:3500])}</code>"
-        elif p == "fb":
-            extra = f"\n🍪 Cookies: <code>{html.escape(str(s_.get('cookies', ''))[:3500])}</code>"
-        else:
-            extra = f"\n🔐 2FA: <code>{html.escape(s_.get('key', ''))}</code>"
-
-        cur_mark = drafts.get(s_["id"])
-        if cur_mark == "accept":
-            mark_txt = "✅ মার্ক করা: <b>Approve</b> (এখনো Pending)"
-        elif cur_mark == "reject":
-            mark_txt = "❌ মার্ক করা: <b>Reject</b> (এখনো Pending)"
-        else:
-            mark_txt = "⏳ স্ট্যাটাস: <b>Pending (মার্ক করা হয়নি)</b>"
-
-        app_cnt = sum(1 for v in drafts.values() if v == "accept")
-        rej_cnt = sum(1 for v in drafts.values() if v == "reject")
-
-        txt = (
-            f"🔍 <b>একটি একটি করে রিভিউ ({idx + 1}/{len(u_subs)})</b>\n"
-            f"━━━━━━━━━━━━━━━━\n"
-            f"🆔 ID: <code>{s_['id']}</code>\n"
-            f"👤 {'UID' if p == 'fb' else 'Username'}: <code>{html.escape(ident)}</code>\n"
-            f"🔑 Password: <code>{html.escape(pw)}</code>{extra}\n\n"
-            f"{mark_txt}\n"
-            f"<i>মোট মার্ক: ✅ {app_cnt} টি | ❌ {rej_cnt} টি</i>"
-        )
-        rows = [[
-            ib("✅ Approve মার্ক", f"cp_uact:{p}:{uid}:{s_['id']}:accept:{idx}", "6336942465328616971"),
-            ib("❌ Reject মার্ক", f"cp_uact:{p}:{uid}:{s_['id']}:reject:{idx}", "6052869226677410910"),
-        ]]
+        if not u_subs: edit_message(chat_id, msg_id, "✅ রিভিউ শেষ!", reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]}); answer_callback(call["id"]); return
+        drafts = user_temp_data.setdefault(chat_id, {}).setdefault(f"draft_{p}_{uid}", {})
+        idx = max(0, min(idx, len(u_subs) - 1)); s_ = u_subs[idx]
+        txt = f"🔍 ({idx+1}/{len(u_subs)}) <code>{html.escape(sub_ident(s_))}</code>\nমার্ক: <b>{drafts.get(s_['id'], 'pending')}</b>"
+        rows = [[ib("✅ Approve মার্ক", f"cp_uact:{p}:{uid}:{s_['id']}:accept:{idx}"), ib("❌ Reject মার্ক", f"cp_uact:{p}:{uid}:{s_['id']}:reject:{idx}")]]
         nav = []
-        if idx > 0:
-            nav.append(ib("⬅️ আগেরটি", f"cp_urev:{p}:{uid}:{idx - 1}"))
-        if idx < len(u_subs) - 1:
-            nav.append(ib("পরেরটি ➡️", f"cp_urev:{p}:{uid}:{idx + 1}"))
-        if nav:
-            rows.append(nav)
-        if drafts:
-            rows.append([ib(f"🚀 Final Submit (✅{app_cnt} | ❌{rej_cnt})", f"cp_ufin:{p}:{uid}")])
-        rows.append([ib("🔙 ইউজার প্যানেলে ফিরুন", f"cp_udl:{p}:{uid}")])
-        edit_message(chat_id, msg_id, txt, reply_markup={"inline_keyboard": rows})
-        answer_callback(call["id"])
-
+        if idx > 0: nav.append(ib("⬅️ আগেরটি", f"cp_urev:{p}:{uid}:{idx-1}"))
+        if idx < len(u_subs) - 1: nav.append(ib("পরেরটি ➡️", f"cp_urev:{p}:{uid}:{idx+1}"))
+        if nav: rows.append(nav)
+        if drafts: rows.append([ib("🚀 Final Submit", f"cp_ufin:{p}:{uid}")])
+        rows.append([ib("🔙 Back", f"cp_udl:{p}:{uid}")])
+        edit_message(chat_id, msg_id, txt, reply_markup={"inline_keyboard": rows}); answer_callback(call["id"])
     elif data.startswith("cp_uact:"):
-        _, p, uid_str, sid, act, idx_str = data.split(":")
-        uid, idx = int(uid_str), int(idx_str)
-        draft_key = f"draft_{p}_{uid}"
-        drafts = user_temp_data.setdefault(chat_id, {}).setdefault(draft_key, {})
-        if drafts.get(sid) == act:
-            drafts.pop(sid, None)
-            answer_callback(call["id"], "মার্ক সরানো হয়েছে (Pending আছে)!")
-        else:
-            drafts[sid] = act
-            answer_callback(call["id"], "✅ Approve মার্ক!" if act == "accept" else "❌ Reject মার্ক!")
-        call["data"] = f"cp_urev:{p}:{uid}:{idx}"
-        _handle_callback(call)
-        return
-
+        _, p, uid_str, sid, act, idx_str = data.split(":"); uid, idx = int(uid_str), int(idx_str)
+        drafts = user_temp_data.setdefault(chat_id, {}).setdefault(f"draft_{p}_{uid}", {})
+        if drafts.get(sid) == act: drafts.pop(sid, None)
+        else: drafts[sid] = act
+        call["data"] = f"cp_urev:{p}:{uid}:{idx}"; _handle_callback(call); return
     elif data.startswith("cp_ufin:"):
-        _, p, uid_str = data.split(":")
-        uid = int(uid_str)
-        draft_key = f"draft_{p}_{uid}"
-        drafts = user_temp_data.get(chat_id, {}).pop(draft_key, {})
+        _, p, uid_str = data.split(":"); uid = int(uid_str)
+        drafts = user_temp_data.get(chat_id, {}).pop(f"draft_{p}_{uid}", {})
         u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
         app_list = [s_ for s_ in u_subs if drafts.get(s_["id"]) == "accept"]
         rej_list = [s_ for s_ in u_subs if drafts.get(s_["id"]) == "reject"]
-        if app_list:
-            apply_review(p, "accept", app_list)
-        if rej_list:
-            apply_review(p, "reject", rej_list)
-        rem = len(u_subs) - len(app_list) - len(rej_list)
-        txt = (
-            f"✅ <b>Final Submit সম্পন্ন!</b>\n\n"
-            f"✔️ Approved: <b>{len(app_list)} টি</b>\n"
-            f"❌ Rejected: <b>{len(rej_list)} টি</b>\n"
-            f"⏳ এখনো Pending: <b>{rem} টি</b>"
-        )
-        edit_message(chat_id, msg_id, txt, reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]})
-        answer_callback(call["id"], "সম্পন্ন!")
-
+        if app_list: apply_review(p, "accept", app_list)
+        if rej_list: apply_review(p, "reject", rej_list)
+        edit_message(chat_id, msg_id, f"✅ Approved: {len(app_list)} | Rejected: {len(rej_list)}", reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]}); answer_callback(call["id"], "সম্পন্ন!")
     elif data.startswith("cp_usel:"):
-        _, p, uid_str, toggle_sid = data.split(":")
-        uid = int(uid_str)
-        key_sel = f"sel_{p}_{uid}"
-        sel_set = user_temp_data.setdefault(chat_id, {}).setdefault(key_sel, set())
+        _, p, uid_str, toggle_sid = data.split(":"); uid = int(uid_str)
+        sel_set = user_temp_data.setdefault(chat_id, {}).setdefault(f"sel_{p}_{uid}", set())
         if toggle_sid != "0":
-            if toggle_sid in sel_set:
-                sel_set.remove(toggle_sid)
-            else:
-                sel_set.add(toggle_sid)
+            if toggle_sid in sel_set: sel_set.remove(toggle_sid)
+            else: sel_set.add(toggle_sid)
         u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
-        if not u_subs:
-            edit_message(chat_id, msg_id, "✅ কোনো পেন্ডিং অ্যাকাউন্ট বাকি নেই!", reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]})
-            answer_callback(call["id"]); return
-        rows = []
-        for i, s_ in enumerate(u_subs, 1):
-            ico = "❌" if s_["id"] in sel_set else "⬜"
-            short_id = sub_ident(s_)[:22]
-            rows.append([ib(f"{ico} Acc {i}: {short_id}", f"cp_usel:{p}:{uid}:{s_['id']}")])
-        rows.append([ib("🚀 Submit (সিলেক্ট=Reject, বাকি=Approve)", f"cp_usub:{p}:{uid}")])
-        rows.append([ib("🔙 ইউজার প্যানেলে ফিরুন", f"cp_udl:{p}:{uid}")])
-        txt = (
-            f"☑️ <b>সিলেক্ট করে রিজেক্ট / অ্যাপ্রুভ</b>\n"
-            f"যেগুলো <b>Reject (Report)</b> করতে চান সেগুলোতে ক্লিক করে ❌ করুন।\n"
-            f"<i>সিলেক্ট করা: {len(sel_set)} টি</i>"
-        )
-        edit_message(chat_id, msg_id, txt, reply_markup={"inline_keyboard": rows})
-        answer_callback(call["id"])
-
+        if not u_subs: edit_message(chat_id, msg_id, "✅ বাকি নেই!", reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]}); answer_callback(call["id"]); return
+        rows = [[ib(f"{'❌' if s_['id'] in sel_set else '⬜'} {sub_ident(s_)[:22]}", f"cp_usel:{p}:{uid}:{s_['id']}")] for s_ in u_subs]
+        rows.append([ib("🚀 Submit", f"cp_usub:{p}:{uid}")]); rows.append([ib("🔙 Back", f"cp_udl:{p}:{uid}")])
+        edit_message(chat_id, msg_id, f"☑️ সিলেক্ট: {len(sel_set)} টি", reply_markup={"inline_keyboard": rows}); answer_callback(call["id"])
     elif data.startswith("cp_usub:"):
-        _, p, uid_str = data.split(":")
-        uid = int(uid_str)
-        key_sel = f"sel_{p}_{uid}"
-        sel_set = user_temp_data.get(chat_id, {}).pop(key_sel, set())
+        _, p, uid_str = data.split(":"); uid = int(uid_str)
+        sel_set = user_temp_data.get(chat_id, {}).pop(f"sel_{p}_{uid}", set())
         u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
-        rej_list = [s_ for s_ in u_subs if s_["id"] in sel_set]
-        app_list = [s_ for s_ in u_subs if s_["id"] not in sel_set]
-        if app_list:
-            apply_review(p, "accept", app_list)
-        if rej_list:
-            apply_review(p, "reject", rej_list)
-        txt = f"✅ <b>সাবমিট সম্পন্ন!</b>\n\n✔️ Approved: <b>{len(app_list)} টি</b>\n❌ Rejected: <b>{len(rej_list)} টি</b>"
-        edit_message(chat_id, msg_id, txt, reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]})
-        answer_callback(call["id"], "সম্পন্ন!")
-
-    elif data.startswith("cp_ap_all:"):
-        p = data.split(":")[1]
-        pend = pending_subs(p)
-        if not pend:
-            answer_callback(call["id"], "কোনো পেন্ডিং কাজ নেই!", show_alert=True); return
-        done = apply_review(p, "accept", pend)
-        send_message(chat_id, f"{PEM['ok']} <b>{CP[p][0]} — সব অ্যাপ্রুভ সম্পন্ন: {len(done)} টি!</b>", reply_markup=getMainMenu(chat_id), auto=False)
-        if done:
-            d, f = build_result_sheet(p, "accept", done)
-            send_document_bytes(chat_id, d, f, f"{CP[p][0]}_ALL_Approved_{len(done)}")
-        answer_callback(call["id"], "Done!")
-
-    elif data.startswith("cp_rj_all:"):
-        p = data.split(":")[1]
-        pend = pending_subs(p)
-        if not pend:
-            answer_callback(call["id"], "কোনো পেন্ডিং কাজ নেই!", show_alert=True); return
-        user_states[chat_id] = f"admin_rj_all_reason:{p}"
-        send_message(chat_id, f"📝 <b>{CP[p][0]}</b> এর সবগুলো ({len(pend)} টি) কাজ রিজেক্ট করার <b>কারণ</b> লিখে পাঠান (কারণ না দিতে চাইলে <code>skip</code> লিখুন):", reply_markup=getCancelMenu(), auto=False)
-        answer_callback(call["id"])
-
+        rej_list = [s_ for s_ in u_subs if s_["id"] in sel_set]; app_list = [s_ for s_ in u_subs if s_["id"] not in sel_set]
+        if app_list: apply_review(p, "accept", app_list)
+        if rej_list: apply_review(p, "reject", rej_list)
+        edit_message(chat_id, msg_id, f"✅ Approved: {len(app_list)} | Rejected: {len(rej_list)}", reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]}); answer_callback(call["id"], "সম্পন্ন!")
     elif data.startswith(("cp_ap:", "cp_rj:")):
         p = data.split(":")[1]; act = "accept" if data.startswith("cp_ap") else "reject"
         user_states[chat_id] = f"admin_awaiting_cp:{act}:{p}"; send_message(chat_id, "ফাইল বা আইডি পাঠান:", reply_markup=getCancelMenu()); answer_callback(call["id"])
     elif data == "admin_set_rates":
         kb = [[ib(f"Twitter (৳{rates.get('tw_2fa_cook', 5.70):.2f})", "rate_tw")], [ib(f"Instagram (৳{rates['ig_2fa']:.2f})", "rate_ig")], [ib(f"Facebook (৳{rates['fb_cookies']:.2f})", "rate_fb")]]
-        send_message(chat_id, "রেট পরিবর্তনের জন্য সিলেক্ট করুন:", reply_markup={"inline_keyboard": kb}); answer_callback(call["id"])
+        send_message(chat_id, "রেট সিলেক্ট করুন:", reply_markup={"inline_keyboard": kb}); answer_callback(call["id"])
     elif data in ("rate_ig", "rate_fb", "rate_tw"):
-        k = data.split("_")[1]; send_message(chat_id, f"নতুন রেট লিখুন ({k.upper()}):"); user_states[chat_id] = f"admin_awaiting_rate_{k}"; answer_callback(call["id"])
+        k = data.split("_")[1]; send_message(chat_id, f"নতুন রেট ({k.upper()}):"); user_states[chat_id] = f"admin_awaiting_rate_{k}"; answer_callback(call["id"])
     elif data == "admin_tasks":
         t, kb = tasks_admin_panel()
         if msg_id: edit_message(chat_id, msg_id, t, reply_markup=kb)
         else: send_message(chat_id, t, reply_markup=kb, auto=False)
         answer_callback(call["id"])
-    elif data == "task_add":
-        user_states[chat_id] = "admin_ct_add_name"
-        send_message(chat_id, "➕ <b>নতুন কাজের নাম লিখুন</b> (যেমন: <code>TikTok Account</code> বা <code>Gmail Create</code>):", reply_markup=getCancelMenu(), auto=False)
-        answer_callback(call["id"])
-    elif data.startswith("ct_v:"):
-        idx = int(data.split(":")[1])
-        t, kb = ct_detail_panel(idx)
-        edit_message(chat_id, msg_id, t, reply_markup=kb)
-        answer_callback(call["id"])
-    elif data.startswith("ct_n:"):
-        idx = int(data.split(":")[1])
-        user_states[chat_id] = f"admin_ct_edit_name:{idx}"
-        send_message(chat_id, "✏️ কাজটির নতুন নাম লিখুন:", reply_markup=getCancelMenu())
-        answer_callback(call["id"])
-    elif data.startswith("ct_r:"):
-        idx = int(data.split(":")[1])
-        user_states[chat_id] = f"admin_ct_edit_rate:{idx}"
-        send_message(chat_id, "💰 কাজটির নতুন রেট (টাকায়) লিখুন:", reply_markup=getCancelMenu())
-        answer_callback(call["id"])
-    elif data.startswith("ct_d:"):
-        idx = int(data.split(":")[1])
-        user_states[chat_id] = f"admin_ct_edit_desc:{idx}"
-        send_message(chat_id, "📝 কাজটির নতুন নির্দেশনা লিখুন:", reply_markup=getCancelMenu())
-        answer_callback(call["id"])
+    elif data == "task_add": user_states[chat_id] = "admin_ct_add_name"; send_message(chat_id, "নতুন কাজের নাম লিখুন:", reply_markup=getCancelMenu(), auto=False); answer_callback(call["id"])
+    elif data.startswith("ct_v:"): t, kb = ct_detail_panel(int(data.split(":")[1])); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"])
+    elif data.startswith("ct_n:"): user_states[chat_id] = f"admin_ct_edit_name:{data.split(':')[1]}"; send_message(chat_id, "নতুন নাম:", reply_markup=getCancelMenu()); answer_callback(call["id"])
+    elif data.startswith("ct_r:"): user_states[chat_id] = f"admin_ct_edit_rate:{data.split(':')[1]}"; send_message(chat_id, "নতুন রেট:", reply_markup=getCancelMenu()); answer_callback(call["id"])
+    elif data.startswith("ct_d:"): user_states[chat_id] = f"admin_ct_edit_desc:{data.split(':')[1]}"; send_message(chat_id, "নতুন নির্দেশনা:", reply_markup=getCancelMenu()); answer_callback(call["id"])
     elif data.startswith("ct_t:"):
-        idx = int(data.split(":")[1])
-        cts = admin_settings.get("custom_tasks", [])
-        if idx < len(cts):
-            cts[idx]["on"] = not cts[idx].get("on", True)
-            save_db()
-        t, kb = ct_detail_panel(idx)
-        edit_message(chat_id, msg_id, t, reply_markup=kb)
-        answer_callback(call["id"], "আপডেট হয়েছে!")
+        idx = int(data.split(":")[1]); cts = admin_settings.get("custom_tasks", [])
+        if idx < len(cts): cts[idx]["on"] = not cts[idx].get("on", True); save_db()
+        t, kb = ct_detail_panel(idx); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"], "আপডেট হয়েছে!")
     elif data.startswith("ct_del:"):
-        idx = int(data.split(":")[1])
-        cts = admin_settings.get("custom_tasks", [])
-        if idx < len(cts):
-            cts.pop(idx)
-            save_db()
-        t, kb = tasks_admin_panel()
-        edit_message(chat_id, msg_id, t, reply_markup=kb)
-        answer_callback(call["id"], "কাজটি ডিলিট করা হয়েছে!", show_alert=True)
+        idx = int(data.split(":")[1]); cts = admin_settings.get("custom_tasks", [])
+        if idx < len(cts): cts.pop(idx); save_db()
+        t, kb = tasks_admin_panel(); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"], "ডিলিট হয়েছে!", show_alert=True)
     elif data == "admin_customize": edit_message(chat_id, msg_id, "🎨 <b>Customize</b>", reply_markup=cz_list_kb()); answer_callback(call["id"])
     elif data.startswith("czs:"): t, kb = cz_detail(data[4:]); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"])
     elif data.startswith("czt:"): cz_save(data[4:], on=not btn_on(data[4:])); t, kb = cz_detail(data[4:]); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"])
-    elif data.startswith("czn:"):
-        k = data[4:]
-        user_states[chat_id] = f"admin_cz_rename:{k}"
-        send_message(chat_id, f"✏️ <b>{html.escape(btn_label(k))}</b> বাটনের নতুন নাম লিখে পাঠান:", reply_markup=getCancelMenu(), auto=False)
-        answer_callback(call["id"])
-    elif data.startswith("cze:"):
-        k = data[4:]
-        user_states[chat_id] = f"admin_cz_emoji:{k}"
-        send_message(chat_id, f"😀 <b>{html.escape(btn_label(k))}</b> বাটনের নতুন <b>Custom Emoji ID</b> লিখে পাঠান (ইমোজি বাদ দিতে <code>none</code> লিখুন):", reply_markup=getCancelMenu(), auto=False)
-        answer_callback(call["id"])
+    elif data.startswith("czn:"): user_states[chat_id] = f"admin_cz_rename:{data[4:]}"; send_message(chat_id, "নতুন নাম:", reply_markup=getCancelMenu(), auto=False); answer_callback(call["id"])
+    elif data.startswith("cze:"): user_states[chat_id] = f"admin_cz_emoji:{data[4:]}"; send_message(chat_id, "Custom Emoji ID:", reply_markup=getCancelMenu(), auto=False); answer_callback(call["id"])
     elif data.startswith("czc:"):
-        k = data[4:]
-        rows = [
-            [ib("🔵 Blue (Primary)", f"czsc:{k}:primary"), ib("🟢 Green (Success)", f"czsc:{k}:success")],
-            [ib("🔴 Red (Danger)", f"czsc:{k}:danger"), ib("⚪ Default (Grey)", f"czsc:{k}:default")],
-            [ib("🔙 Back", f"czs:{k}")]
-        ]
-        edit_message(chat_id, msg_id, f"🎨 <b>{html.escape(btn_label(k))}</b> বাটনের কালার সিলেক্ট করুন:", reply_markup={"inline_keyboard": rows})
-        answer_callback(call["id"])
+        k = data[4:]; rows = [[ib("🔵 Blue", f"czsc:{k}:primary"), ib("🟢 Green", f"czsc:{k}:success")], [ib("🔴 Red", f"czsc:{k}:danger"), ib("⚪ Grey", f"czsc:{k}:default")], [ib("🔙 Back", f"czs:{k}")]]
+        edit_message(chat_id, msg_id, "কালার সিলেক্ট করুন:", reply_markup={"inline_keyboard": rows}); answer_callback(call["id"])
     elif data.startswith("czsc:"):
-        _, k, st_col = data.split(":")
-        cz_save(k, style=st_col)
-        t, kb = cz_detail(k)
-        edit_message(chat_id, msg_id, t, reply_markup=kb)
-        answer_callback(call["id"], f"কালার আপডেট: {STYLE_NAMES.get(st_col, st_col)}!", show_alert=True)
+        _, k, st_col = data.split(":"); cz_save(k, style=st_col); t, kb = cz_detail(k); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"], "আপডেট!", show_alert=True)
     elif data.startswith("czr:"):
-        k = data[4:]
-        admin_settings.setdefault("buttons", {}).pop(k, None)
-        save_db()
-        t, kb = cz_detail(k)
-        edit_message(chat_id, msg_id, t, reply_markup=kb)
-        answer_callback(call["id"], "ডিফল্ট অবস্থায় রিসেট করা হয়েছে!", show_alert=True)
+        k = data[4:]; admin_settings.setdefault("buttons", {}).pop(k, None); save_db(); t, kb = cz_detail(k); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"], "রিসেট!", show_alert=True)
     elif data == "admin_withdraw_methods": t, kb = wd_admin_list(); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"])
     elif data.startswith(("wm:", "wmt:")):
         k = data.split(":")[1]
         if data.startswith("wmt:"): admin_settings.setdefault("wd", {}).setdefault(k, {})["on"] = not wd_on(k); save_db()
         t, kb = wd_admin_detail(k); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"])
-    elif data.startswith("wmn:"):
-        k = data.split(":")[1]
-        user_states[chat_id] = f"admin_wd_name:{k}"
-        send_message(chat_id, f"✏️ <b>{k.upper()}</b> এর নতুন নাম লিখে পাঠান:", reply_markup=getCancelMenu())
-        answer_callback(call["id"])
-    elif data.startswith("wmm:"):
-        k = data.split(":")[1]
-        user_states[chat_id] = f"admin_wd_min:{k}"
-        send_message(chat_id, f"💰 <b>{k.upper()}</b> এর মিনিমাম উইথড্র ব্যালেন্স (টাকায়) লিখুন (যেমন: <code>50</code>):", reply_markup=getCancelMenu())
-        answer_callback(call["id"])
-    elif data.startswith("wmc:"):
-        k = data.split(":")[1]
-        user_states[chat_id] = f"admin_wd_charge:{k}"
-        send_message(chat_id, f"💸 <b>{k.upper()}</b> এর চার্জ লিখুন (যেমন: <code>5</code> অথবা <code>2%</code>):", reply_markup=getCancelMenu())
-        answer_callback(call["id"])
+    elif data.startswith("wmn:"): user_states[chat_id] = f"admin_wd_name:{data.split(':')[1]}"; send_message(chat_id, "নতুন নাম:", reply_markup=getCancelMenu()); answer_callback(call["id"])
+    elif data.startswith("wmm:"): user_states[chat_id] = f"admin_wd_min:{data.split(':')[1]}"; send_message(chat_id, "মিনিমাম:", reply_markup=getCancelMenu()); answer_callback(call["id"])
+    elif data.startswith("wmc:"): user_states[chat_id] = f"admin_wd_charge:{data.split(':')[1]}"; send_message(chat_id, "চার্জ:", reply_markup=getCancelMenu()); answer_callback(call["id"])
     elif data.startswith("wmd:"):
-        k = data.split(":")[1]
-        if k in WD_M:
-            WD_M.pop(k, None)
-        admin_settings.get("wd", {}).pop(k, None)
-        save_db()
-        t, kb = wd_admin_list()
-        edit_message(chat_id, msg_id, t, reply_markup=kb)
-        answer_callback(call["id"], "পেমেন্ট মেথডটি ডিলিট করা হয়েছে!", show_alert=True)
+        k = data.split(":")[1]; WD_M.pop(k, None); admin_settings.get("wd", {}).pop(k, None); save_db()
+        t, kb = wd_admin_list(); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"], "ডিলিট!", show_alert=True)
     elif data == "admin_pending_wd": t, kb = wd_pending_list(); send_message(chat_id, t, reply_markup=kb); answer_callback(call["id"])
     elif data.startswith("wv:"): w = next((x for x in withdrawals if x["id"] == data.split(":")[1]), None); edit_message(chat_id, msg_id, wd_details(w), reply_markup=wd_kb(w, True)); answer_callback(call["id"])
     elif data.startswith(("wa:", "wr:")):
         w = next((x for x in withdrawals if x["id"] == data.split(":")[1]), None)
         wd_process(w, data.startswith("wa:")); edit_message(chat_id, msg_id, wd_details(w, w["status"])); answer_callback(call["id"], "Done")
     elif data == "admin_password": t, kb = pw_panel(); send_message(chat_id, t, reply_markup=kb); answer_callback(call["id"])
-    elif data.startswith("pw_set:"): send_message(chat_id, "নতুন পাসওয়ার্ড লিখুন:"); user_states[chat_id] = f"admin_awaiting_pw:{data.split(':')[1]}"; answer_callback(call["id"])
+    elif data.startswith("pw_set:"): send_message(chat_id, "নতুন পাসওয়ার্ড:"); user_states[chat_id] = f"admin_awaiting_pw:{data.split(':')[1]}"; answer_callback(call["id"])
     elif data == "pw_reset":
-        admin_settings["passwords"] = {}
-        save_db()
-        t, kb = pw_panel()
-        if msg_id:
-            edit_message(chat_id, msg_id, t, reply_markup=kb)
-        else:
-            send_message(chat_id, t, reply_markup=kb, auto=False)
-        answer_callback(call["id"], "ডিফল্ট পাসওয়ার্ড রিসেট হয়েছে!", show_alert=True)
+        admin_settings["passwords"] = {}; save_db(); t, kb = pw_panel()
+        if msg_id: edit_message(chat_id, msg_id, t, reply_markup=kb)
+        else: send_message(chat_id, t, reply_markup=kb, auto=False)
+        answer_callback(call["id"], "রিসেট!", show_alert=True)
     elif data == "admin_download_db": send_document(chat_id, DB_FILE); answer_callback(call["id"])
-    elif data == "admin_upload_db": send_message(chat_id, "database.json ফাইলটি পাঠান:"); user_states[chat_id] = "admin_awaiting_db"; answer_callback(call["id"])
+    elif data == "admin_upload_db": send_message(chat_id, "database.json পাঠান:"); user_states[chat_id] = "admin_awaiting_db"; answer_callback(call["id"])
     elif data == "owner_manage_admins":
-        if str(chat_id) != str(ADMIN_ID):
-            answer_callback(call["id"], "শুধুমাত্র মেইন অ্যাডমিন এটি ব্যবহার করতে পারবেন!", show_alert=True); return
+        if str(chat_id) != str(ADMIN_ID): answer_callback(call["id"], "শুধুমাত্র মেইন অ্যাডমিন!", show_alert=True); return
         t, kb = admin_manage_panel()
         if msg_id: edit_message(chat_id, msg_id, t, reply_markup=kb)
         else: send_message(chat_id, t, reply_markup=kb, auto=False)
         answer_callback(call["id"])
     elif data == "adm_add":
-        if str(chat_id) != str(ADMIN_ID):
-            answer_callback(call["id"], "শুধুমাত্র মেইন অ্যাডমিন এটি ব্যবহার করতে পারবেন!", show_alert=True); return
-        send_message(chat_id, "নতুন অ্যাডমিন বানাতে তার <b>Telegram User ID (UID)</b> লিখে পাঠান:", reply_markup=getCancelMenu())
-        user_states[chat_id] = "admin_awaiting_add_admin"
-        answer_callback(call["id"])
+        if str(chat_id) != str(ADMIN_ID): answer_callback(call["id"], "শুধুমাত্র মেইন অ্যাডমিন!", show_alert=True); return
+        send_message(chat_id, "UID দিন:", reply_markup=getCancelMenu()); user_states[chat_id] = "admin_awaiting_add_admin"; answer_callback(call["id"])
     elif data.startswith("adm_rem:"):
-        if str(chat_id) != str(ADMIN_ID):
-            answer_callback(call["id"], "শুধুমাত্র মেইন অ্যাডমিন এটি ব্যবহার করতে পারবেন!", show_alert=True); return
-        aid = int(data.split(":")[1])
-        adms = admin_settings.get("admins", [])
-        if aid in adms:
-            adms.remove(aid)
-            save_db()
-            send_message(aid, f"{PEM['warn']} আপনাকে বটের অ্যাডমিন পদ থেকে রিমুভ করা হয়েছে।", reply_markup=getMainMenu(aid), auto=False)
+        if str(chat_id) != str(ADMIN_ID): answer_callback(call["id"], "শুধুমাত্র মেইন অ্যাডমিন!", show_alert=True); return
+        aid = int(data.split(":")[1]); adms = admin_settings.get("admins", [])
+        if aid in adms: adms.remove(aid); save_db()
         t, kb = admin_manage_panel()
         if msg_id: edit_message(chat_id, msg_id, t, reply_markup=kb)
         else: send_message(chat_id, t, reply_markup=kb, auto=False)
-        answer_callback(call["id"], f"{aid} রিমুভ করা হয়েছে!", show_alert=True)
+        answer_callback(call["id"], "রিমুভ!", show_alert=True)
     elif data == "admin_back": delete_message(chat_id, msg_id); answer_callback(call["id"])
     else: answer_callback(call["id"])
 
@@ -2398,6 +1981,7 @@ def auto_backup_check():
     if now - admin_settings.get("last_backup", 0) >= 86400 and os.path.exists(DB_FILE):
         send_document(ADMIN_ID, DB_FILE)
         admin_settings["last_backup"] = now; save_db()
+    push_cloud_backup()
 
 def main():
     global bot_username, bot_id
@@ -2409,12 +1993,13 @@ def main():
         print(f"Bot started: @{bot_username}")
     else:
         print("Error: Invalid TOKEN"); return
-    
+
     offset = None
     processed_updates = set()
-    
+
     while True:
         try:
+            sync_daily_leaderboard(force_save=True)
             auto_backup_check()
             params = {"timeout": 30}
             if offset is not None:
