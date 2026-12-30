@@ -52,7 +52,12 @@ TOKEN = os.environ.get("TOKEN", "9016422567:AAHhM90CCZeYlqP8lIaPPRtM7MGowN6SveQ"
 ADMIN_ID = int(os.environ.get("ADMIN_ID", 5644709171))                            # <-- আপনার অ্যাডমিন আইডি
 
 BASE_URL = f"https://api.telegram.org/bot{TOKEN}"
-DB_FILE = "database.json"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_FILE = os.path.join(BASE_DIR, "database.json")
+DB_BACKUP = os.path.join(BASE_DIR, "database_backup.json")
+BACKUP_CHANNEL_ID = os.environ.get("BACKUP_CHANNEL_ID", "")  # ঐচ্ছিক: প্রাইভেট ব্যাকআপ চ্যানেলের ID (-100...)। খালি থাকলে ADMIN_ID তে সেভ হবে।
+LAST_CLOUD_FILE_ID = os.path.join(BASE_DIR, "last_backup_id.txt")
+_last_cloud_push = 0
 
 tg_session = requests.Session()
 
@@ -149,27 +154,80 @@ user_states = {}
 user_current_task = {}
 user_temp_data = {}
 
+def push_cloud_backup(force=False):
+    global _last_cloud_push
+    now = time.time()
+    if not force and (now - _last_cloud_push < 1800):
+        return
+    if not os.path.exists(DB_FILE):
+        return
+    target = BACKUP_CHANNEL_ID if BACKUP_CHANNEL_ID else ADMIN_ID
+    try:
+        with open(DB_FILE, "rb") as f:
+            res = tg_session.post(
+                f"{BASE_URL}/sendDocument",
+                data={"chat_id": target, "caption": f"AUTO_BACKUP_{int(now)}"},
+                files={"document": ("database.json", f)},
+                timeout=60
+            ).json()
+        if res.get("ok"):
+            fid = res["result"]["document"]["file_id"]
+            with open(LAST_CLOUD_FILE_ID, "w", encoding="utf-8") as lf:
+                lf.write(fid)
+            _last_cloud_push = now
+    except Exception as e:
+        print("Cloud backup error:", e)
+
+def try_restore_from_cloud():
+    if os.path.exists(LAST_CLOUD_FILE_ID):
+        try:
+            with open(LAST_CLOUD_FILE_ID, "r", encoding="utf-8") as lf:
+                fid = lf.read().strip()
+            if fid:
+                raw = get_file_bytes(fid)
+                if raw:
+                    json.loads(raw.decode("utf-8"))
+                    with open(DB_FILE, "wb") as f:
+                        f.write(raw)
+                    with open(DB_BACKUP, "wb") as f:
+                        f.write(raw)
+                    print("AUTO-RESTORED from Telegram Cloud Backup!")
+                    return True
+        except Exception as e:
+            print("Cloud restore failed:", e)
+    return False
+
 def load_db():
     global users, submissions, withdrawals, rates, admin_settings
-    if os.path.exists(DB_FILE):
-        try:
-            with open(DB_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                users = {int(k): v for k, v in data.get("users", {}).items()}
-                submissions = data.get("submissions", [])
-                withdrawals = data.get("withdrawals", [])
-                rates.update(data.get("rates", {}))
-                if "tw_2fa_cook" not in rates: rates["tw_2fa_cook"] = 5.70
-                loaded_as = data.get("admin_settings", {})
-                for k, v in loaded_as.items():
-                    admin_settings[k] = v
-                for k, dv in [("admins", []), ("join_channels", []), ("support_links", []),
-                              ("wd", {}), ("buttons", {}), ("passwords", {}),
-                              ("proxy_stock", []), ("promo_codes", {}), ("promo_on", True),
-                              ("custom_tasks", [])]:
-                    if k not in admin_settings: admin_settings[k] = dv
-        except:
-            pass
+    for attempt in range(2):
+        for path in (DB_FILE, DB_BACKUP):
+            if os.path.exists(path):
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    users = {int(k): v for k, v in data.get("users", {}).items()}
+                    submissions = data.get("submissions", [])
+                    withdrawals = data.get("withdrawals", [])
+                    rates.update(data.get("rates", {}))
+                    if "tw_2fa_cook" not in rates: rates["tw_2fa_cook"] = 5.70
+                    loaded_as = data.get("admin_settings", {})
+                    for k, v in loaded_as.items():
+                        admin_settings[k] = v
+                    for k, dv in [("admins", []), ("join_channels", []), ("support_links", []),
+                                  ("wd", {}), ("buttons", {}), ("passwords", {}),
+                                  ("proxy_stock", []), ("promo_codes", {}), ("promo_on", True),
+                                  ("custom_tasks", [])]:
+                        if k not in admin_settings: admin_settings[k] = dv
+                    if path == DB_BACKUP:
+                        save_db()
+                    print(f"DB loaded from {path} | Users: {len(users)} | Submissions: {len(submissions)}")
+                    return
+                except Exception as e:
+                    print(f"Failed loading {path}:", e)
+        if attempt == 0 and try_restore_from_cloud():
+            continue
+        break
+    print("No existing DB found, starting fresh.")
 
 def save_db():
     data = {
@@ -186,6 +244,14 @@ def save_db():
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_file, DB_FILE)
+        # Keep an automatic local backup copy so restarts never lose data
+        bak_tmp = DB_BACKUP + ".tmp"
+        with open(bak_tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=4)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(bak_tmp, DB_BACKUP)
+        push_cloud_backup()
     except Exception as e:
         print("save_db error:", e)
 
@@ -1101,6 +1167,25 @@ def _handle_message(msg):
         send_message(chat_id, "আপনাকে প্রধান মেনুতে ফিরিয়ে আনা হয়েছে!", reply_markup=getMainMenu(chat_id)); return
 
     # Support Link / Join Channel Admin States (FIXED)
+    if state == "admin_awaiting_db" and "document" in msg:
+        data = get_file_bytes(msg["document"]["file_id"])
+        if data:
+            try:
+                json.loads(data.decode("utf-8"))
+                with open(DB_FILE, "wb") as f:
+                    f.write(data)
+                with open(DB_BACKUP, "wb") as f:
+                    f.write(data)
+                load_db()
+                user_states[chat_id] = "main"
+                send_message(chat_id, f"{PEM['ok']} <b>Database সফলভাবে রিস্টোর হয়েছে!</b>\nমোট ইউজার: <b>{len(users)} জন</b>\nমোট কাজ: <b>{len(submissions)} টি</b>", reply_markup=getMainMenu(chat_id), auto=False)
+                return
+            except Exception as e:
+                send_message(chat_id, f"{PEM['no']} ভুল বা নষ্ট JSON ফাইল: {e}", reply_markup=getCancelMenu())
+                return
+        send_message(chat_id, f"{PEM['no']} ফাইল ডাউনলোড করা যায়নি।", reply_markup=getCancelMenu())
+        return
+
     if state.startswith("admin_link_add:"):
         kind = state.split(":")[1]
         key = KIND[kind][3]
