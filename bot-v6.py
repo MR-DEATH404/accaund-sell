@@ -844,11 +844,12 @@ def wd_admin_list():
     return f"{PEM['view']} <b>Withdraw Methods</b>", {"inline_keyboard": rows}
 
 def wd_admin_detail(k):
-    t = f"{PEM['gear']} <b>{WD_M[k][1]}</b>\nStatus: <b>{'ON' if wd_on(k) else 'OFF'}</b>\nMin: <b>{wd_min(k):g}৳</b>\nCharge: <b>{wd_charge_raw(k)}</b>"
+    name = wd_cfg(k).get("name") or (WD_M[k][1] if k in WD_M else k)
+    t = f"{PEM['gear']} <b>{html.escape(name)}</b>\nStatus: <b>{'ON' if wd_on(k) else 'OFF'}</b>\nMin: <b>{wd_min(k):g}৳</b>\nCharge: <b>{wd_charge_raw(k)}</b>"
     return t, {"inline_keyboard": [
-        [ib("🔴 Turn OFF" if wd_on(k) else "🟢 Turn ON", f"wmt:{k}")],
+        [ib("🔴 Turn OFF" if wd_on(k) else "🟢 Turn ON", f"wmt:{k}"), ib("✏️ Edit Name", f"wmn:{k}")],
         [ib("Set Min", f"wmm:{k}"), ib("Set Charge", f"wmc:{k}")],
-        [ib("🔙 Back", "admin_withdraw_methods")]]}
+        [ib("🗑 Delete", f"wmd:{k}"), ib("🔙 Back", "admin_withdraw_methods")]]}
 
 # ---- User Search & MANUAL BAN System ----
 def is_banned(uid): return (not is_admin(uid)) and bool(users.get(uid, {}).get("banned"))
@@ -1321,7 +1322,48 @@ def _handle_message(msg):
         send_message(chat_id, f"{PEM['ok']} বাটনের নাম আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
         return
 
-    elif state.startswith("admin_cz_emoji:"):
+    elif state.startswith("admin_wd_name:"):
+        k = state.split(":")[1]
+        new_name = text.strip()
+        if not new_name:
+            send_message(chat_id, "❌ সঠিক নাম লিখুন!", reply_markup=getCancelMenu()); return
+        admin_settings.setdefault("wd", {}).setdefault(k, {})["name"] = new_name
+        if k in WD_M:
+            _, _, typ = WD_M[k]
+            WD_M[k] = (new_name, new_name, typ)
+        save_db(); user_states[chat_id] = "main"
+        t, kb = wd_admin_detail(k)
+        send_message(chat_id, f"{PEM['ok']} নাম আপডেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
+        return
+
+    elif state.startswith("admin_wd_min:"):
+        k = state.split(":")[1]
+        try:
+            mn = float(bn2en(text))
+            assert mn >= 0
+        except:
+            send_message(chat_id, "❌ সঠিক সংখ্যা লিখুন!", reply_markup=getCancelMenu()); return
+        admin_settings.setdefault("wd", {}).setdefault(k, {})["min"] = mn
+        save_db(); user_states[chat_id] = "main"
+        t, kb = wd_admin_detail(k)
+        send_message(chat_id, f"{PEM['ok']} মিনিমাম ব্যালেন্স <b>{mn:g}৳</b> সেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
+        return
+
+    elif state.startswith("admin_wd_charge:"):
+        k = state.split(":")[1]
+        ch = bn2en(text).strip()
+        raw_num = ch[:-1] if ch.endswith("%") else ch
+        try:
+            float(raw_num)
+        except:
+            send_message(chat_id, "❌ সঠিক চার্জ লিখুন (যেমন: <code>5</code> বা <code>2%</code>)!", reply_markup=getCancelMenu()); return
+        admin_settings.setdefault("wd", {}).setdefault(k, {})["charge"] = ch
+        save_db(); user_states[chat_id] = "main"
+        t, kb = wd_admin_detail(k)
+        send_message(chat_id, f"{PEM['ok']} চার্জ <b>{ch}</b> সেট হয়েছে!\n\n" + t, reply_markup=kb, auto=False)
+        return
+
+    elif state.startswith("admin_cz_emoji:"):' 
         k = state.split(":", 1)[1]
         eid = text.strip()
         if eid.lower() in ("none", "off", "0", "remove"):
@@ -1847,6 +1889,30 @@ def _handle_callback(call):
         k = data.split(":")[1]
         if data.startswith("wmt:"): admin_settings.setdefault("wd", {}).setdefault(k, {})["on"] = not wd_on(k); save_db()
         t, kb = wd_admin_detail(k); edit_message(chat_id, msg_id, t, reply_markup=kb); answer_callback(call["id"])
+    elif data.startswith("wmn:"):
+        k = data.split(":")[1]
+        user_states[chat_id] = f"admin_wd_name:{k}"
+        send_message(chat_id, f"✏️ <b>{k.upper()}</b> এর নতুন নাম লিখে পাঠান:", reply_markup=getCancelMenu())
+        answer_callback(call["id"])
+    elif data.startswith("wmm:"):
+        k = data.split(":")[1]
+        user_states[chat_id] = f"admin_wd_min:{k}"
+        send_message(chat_id, f"💰 <b>{k.upper()}</b> এর মিনিমাম উইথড্র ব্যালেন্স (টাকায়) লিখুন (যেমন: <code>50</code>):", reply_markup=getCancelMenu())
+        answer_callback(call["id"])
+    elif data.startswith("wmc:"):
+        k = data.split(":")[1]
+        user_states[chat_id] = f"admin_wd_charge:{k}"
+        send_message(chat_id, f"💸 <b>{k.upper()}</b> এর চার্জ লিখুন (যেমন: <code>5</code> অথবা <code>2%</code>):", reply_markup=getCancelMenu())
+        answer_callback(call["id"])
+    elif data.startswith("wmd:"):
+        k = data.split(":")[1]
+        if k in WD_M:
+            WD_M.pop(k, None)
+        admin_settings.get("wd", {}).pop(k, None)
+        save_db()
+        t, kb = wd_admin_list()
+        edit_message(chat_id, msg_id, t, reply_markup=kb)
+        answer_callback(call["id"], "পেমেন্ট মেথডটি ডিলিট করা হয়েছে!", show_alert=True)
     elif data == "admin_pending_wd": t, kb = wd_pending_list(); send_message(chat_id, t, reply_markup=kb); answer_callback(call["id"])
     elif data.startswith("wv:"): w = next((x for x in withdrawals if x["id"] == data.split(":")[1]), None); edit_message(chat_id, msg_id, wd_details(w), reply_markup=wd_kb(w, True)); answer_callback(call["id"])
     elif data.startswith(("wa:", "wr:")):
