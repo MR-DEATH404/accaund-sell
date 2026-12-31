@@ -52,13 +52,14 @@ except Exception:
 TOKEN = os.environ.get("TOKEN", "9016422567:AAHhM90CCZeYlqP8lIaPPRtM7MGowN6SveQ")
 ADMIN_ID = int(os.environ.get("ADMIN_ID", 5644709171))
 
+FIREBASE_URL = os.environ.get("FIREBASE_URL", "https://jahid-game-shop-8f6f9-default-rtdb.firebaseio.com").rstrip("/")
+FIREBASE_SECRET = os.environ.get("FIREBASE_SECRET", "").strip()
+FIREBASE_NODE = "telegram_bot_db"
+
 BASE_URL = f"https://api.telegram.org/bot{TOKEN}"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_FILE = os.path.join(BASE_DIR, "database.json")
 DB_BACKUP = os.path.join(BASE_DIR, "database_backup.json")
-BACKUP_CHANNEL_ID = os.environ.get("BACKUP_CHANNEL_ID", "")
-LAST_CLOUD_FILE_ID = os.path.join(BASE_DIR, "last_backup_id.txt")
-_last_cloud_push = 0
 
 BD_TZ = timezone(timedelta(hours=6))
 db_lock = threading.Lock()
@@ -187,116 +188,143 @@ def add_daily_earning(uid, amount):
             u["daily_lb_date"] = bd_today_str()
             u["dailyEarned"] = round(float(u.get("dailyEarned", 0.0)) + float(amount), 2)
 
-def push_cloud_backup(force=False):
-    global _last_cloud_push
-    now = time.time()
-    if not force and (now - _last_cloud_push < 1800):
-        return
-    if not os.path.exists(DB_FILE):
-        return
-    target = BACKUP_CHANNEL_ID if BACKUP_CHANNEL_ID else ADMIN_ID
+# ==========================================
+# Firebase Realtime Database Helpers
+# ==========================================
+def _fb_url():
+    url = f"{FIREBASE_URL}/{FIREBASE_NODE}.json"
+    if FIREBASE_SECRET:
+        url += f"?auth={FIREBASE_SECRET}"
+    return url
+
+def _apply_loaded_data(data):
+    global users, submissions, withdrawals, rates, admin_settings
+    if not isinstance(data, dict):
+        return False
+    with db_lock:
+        raw_users = data.get("users") or {}
+        if isinstance(raw_users, dict):
+            users = {int(k): v for k, v in raw_users.items() if str(k).isdigit() and isinstance(v, dict)}
+        submissions = data.get("submissions") or []
+        if not isinstance(submissions, list):
+            submissions = []
+        withdrawals = data.get("withdrawals") or []
+        if not isinstance(withdrawals, list):
+            withdrawals = []
+        loaded_rates = data.get("rates") or {}
+        if isinstance(loaded_rates, dict):
+            rates.update(loaded_rates)
+        if "tw_2fa_cook" not in rates:
+            rates["tw_2fa_cook"] = 5.70
+        loaded_as = data.get("admin_settings") or {}
+        if isinstance(loaded_as, dict):
+            for k, v in loaded_as.items():
+                admin_settings[k] = v
+        for k, dv in [
+            ("admins", []), ("join_channels", []), ("support_links", []),
+            ("wd", {}), ("buttons", {}), ("passwords", {}),
+            ("proxy_stock", []), ("promo_codes", {}), ("promo_on", True),
+            ("custom_tasks", []), ("daily_lb_date", "")
+        ]:
+            if k not in admin_settings or admin_settings[k] is None:
+                admin_settings[k] = dv
+    return True
+
+def _push_firebase_sync(payload_json):
+    if not FIREBASE_URL:
+        return False
     try:
-        with db_lock:
-            with open(DB_FILE, "rb") as f:
-                raw_copy = f.read()
-        res = tg_session.post(
-            f"{BASE_URL}/sendDocument",
-            data={"chat_id": target, "caption": f"AUTO_BACKUP_{int(now)}"},
-            files={"document": ("database.json", io.BytesIO(raw_copy))},
-            timeout=60
-        ).json()
-        if res.get("ok"):
-            fid = res["result"]["document"]["file_id"]
-            with open(LAST_CLOUD_FILE_ID, "w", encoding="utf-8") as lf:
-                lf.write(fid)
-            _last_cloud_push = now
+        r = requests.put(
+            _fb_url(),
+            data=payload_json.encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            timeout=20
+        )
+        if r.status_code != 200:
+            print("Firebase save warning:", r.status_code, r.text[:200])
+            return False
+        return True
     except Exception as e:
-        print("Cloud backup error:", e)
+        print("Firebase save error:", e)
+        return False
+
+def push_cloud_backup(force=False):
+    return
 
 def try_restore_from_cloud():
-    if os.path.exists(LAST_CLOUD_FILE_ID):
-        try:
-            with open(LAST_CLOUD_FILE_ID, "r", encoding="utf-8") as lf:
-                fid = lf.read().strip()
-            if fid:
-                raw = get_file_bytes(fid)
-                if raw:
-                    json.loads(raw.decode("utf-8"))
-                    with db_lock:
-                        with open(DB_FILE, "wb") as f:
-                            f.write(raw)
-                        with open(DB_BACKUP, "wb") as f:
-                            f.write(raw)
-                    print("AUTO-RESTORED from Telegram Cloud Backup!")
-                    return True
-        except Exception as e:
-            print("Cloud restore failed:", e)
+    if not FIREBASE_URL:
+        return False
+    try:
+        r = requests.get(_fb_url(), timeout=20)
+        if r.status_code == 200:
+            data = r.json()
+            if data and isinstance(data, dict):
+                return _apply_loaded_data(data)
+        else:
+            print("Firebase load warning:", r.status_code, r.text[:200])
+    except Exception as e:
+        print("Firebase load error:", e)
     return False
 
 def load_db():
-    global users, submissions, withdrawals, rates, admin_settings
-    for attempt in range(2):
-        for path in (DB_FILE, DB_BACKUP):
-            if os.path.exists(path):
-                try:
-                    with open(path, "r", encoding="utf-8") as f:
-                        data = json.load(f)
-                    with db_lock:
-                        users = {int(k): v for k, v in data.get("users", {}).items()}
-                        submissions = data.get("submissions", [])
-                        withdrawals = data.get("withdrawals", [])
-                        rates.update(data.get("rates", {}))
-                        if "tw_2fa_cook" not in rates:
-                            rates["tw_2fa_cook"] = 5.70
-                        loaded_as = data.get("admin_settings", {})
-                        for k, v in loaded_as.items():
-                            admin_settings[k] = v
-                        for k, dv in [
-                            ("admins", []), ("join_channels", []), ("support_links", []),
-                            ("wd", {}), ("buttons", {}), ("passwords", {}),
-                            ("proxy_stock", []), ("promo_codes", {}), ("promo_on", True),
-                            ("custom_tasks", []), ("daily_lb_date", "")
-                        ]:
-                            if k not in admin_settings:
-                                admin_settings[k] = dv
+    # 1. প্রথমে Firebase থেকে সর্বশেষ ডেটা লোড করার চেষ্টা করবে
+    if try_restore_from_cloud():
+        sync_daily_leaderboard()
+        _write_local_files()
+        print(f"DB loaded from Firebase | Users: {len(users)} | Submissions: {len(submissions)}")
+        return
+
+    # 2. Firebase খালি বা অফলাইন থাকলে লোকাল ফাইল চেক করবে
+    for path in (DB_FILE, DB_BACKUP):
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if _apply_loaded_data(data):
                     sync_daily_leaderboard()
-                    if path == DB_BACKUP:
-                        save_db()
-                    print(f"DB loaded from {path} | Users: {len(users)} | Submissions: {len(submissions)}")
+                    save_db(sync_fb=True)
+                    print(f"DB loaded from local {path} & synced to Firebase | Users: {len(users)}")
                     return
-                except Exception as e:
-                    print(f"Failed loading {path}:", e)
-        if attempt == 0 and try_restore_from_cloud():
-            continue
-        break
+            except Exception as e:
+                print(f"Failed loading {path}:", e)
+
     sync_daily_leaderboard()
     print("No existing DB found, starting fresh.")
 
-def save_db():
-    with db_lock:
-        data = {
-            "users": {str(k): v for k, v in users.items()},
-            "submissions": submissions,
-            "withdrawals": withdrawals,
-            "rates": rates,
-            "admin_settings": admin_settings
-        }
-        tmp_file = DB_FILE + ".tmp"
-        try:
-            with open(tmp_file, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=4, ensure_ascii=False)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_file, DB_FILE)
+def _build_db_payload():
+    return {
+        "users": {str(k): v for k, v in users.items()},
+        "submissions": submissions,
+        "withdrawals": withdrawals,
+        "rates": rates,
+        "admin_settings": admin_settings
+    }
 
-            bak_tmp = DB_BACKUP + ".tmp"
-            with open(bak_tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=4, ensure_ascii=False)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(bak_tmp, DB_BACKUP)
-        except Exception as e:
-            print("save_db error:", e)
+def _write_local_files():
+    with db_lock:
+        payload_str = json.dumps(_build_db_payload(), indent=2, ensure_ascii=False)
+    try:
+        tmp_file = DB_FILE + ".tmp"
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            f.write(payload_str)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_file, DB_FILE)
+
+        bak_tmp = DB_BACKUP + ".tmp"
+        with open(bak_tmp, "w", encoding="utf-8") as f:
+            f.write(payload_str)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(bak_tmp, DB_BACKUP)
+    except Exception as e:
+        print("Local file write error:", e)
+    return payload_str
+
+def save_db(sync_fb=True):
+    payload_str = _write_local_files()
+    if sync_fb and FIREBASE_URL:
+        threading.Thread(target=_push_firebase_sync, args=(payload_str,), daemon=True).start()
 
 def get_lang(chat_id):
     return users.get(chat_id, {}).get("lang", "bn")
@@ -424,19 +452,6 @@ def send_document(chat_id, document_path):
             return tg_session.post(f"{BASE_URL}/sendDocument", data={"chat_id": chat_id}, files={"document": f}, timeout=60).json()
     except Exception:
         return {}
-
-def download_file(file_id, save_path):
-    res = api_call("getFile", {"file_id": file_id})
-    if res.get("ok"):
-        try:
-            r = tg_session.get(f"https://api.telegram.org/file/bot{TOKEN}/{res['result'].get('file_path')}", timeout=60)
-            if r.status_code == 200:
-                with open(save_path, "wb") as f:
-                    f.write(r.content)
-                return True
-        except Exception:
-            pass
-    return False
 
 def get_file_bytes(file_id):
     res = api_call("getFile", {"file_id": file_id})
@@ -664,7 +679,8 @@ def admin_dispatch(chat_id, text):
         send_message(chat_id, (
             f"{PEM['admin']} <b>Admin Panel</b>\n"
             f"🆔 আপনার Admin ID: <code>{chat_id}</code>\n"
-            f"👥 মোট ইউজার: <b>{len(users)} জন</b>"
+            f"👥 মোট ইউজার: <b>{len(users)} জন</b>\n"
+            f"🔥 স্টোরেজ: <b>Firebase Realtime DB</b>"
         ), reply_markup=getAdminReplyMenu(chat_id), auto=False)
     elif act == "__tutorial":
         ADMIN_MODE[chat_id] = "tut"
@@ -1106,12 +1122,11 @@ def wd_state(chat_id, state, text):
                 f"⏳ অ্যাডমিন প্যানেলে এটি পাঠানো হয়েছে!"
             )
         else:
-            acc_label = "নাম্বার"
             msg_txt = (
                 f"💸 <b>আপনার উইথড্র রিকোয়েস্ট সফল হয়েছে!</b>\n"
                 f"━━━━━━━━━━━━━━━━━━\n"
                 f"📥 মেথড: <b>{m_title}</b>\n"
-                f"📱 {acc_label}: <code>{html.escape(acc)}</code>\n"
+                f"📱 নাম্বার: <code>{html.escape(acc)}</code>\n"
                 f"💰 পরিমাণ: <b>{amount:g}৳</b> (ব্যালেন্স থেকে কাটা: {amount:g}৳)\n"
                 f"💸 ফি: <b>{charge:g}৳</b>\n"
                 f"✅ আপনি পাবেন: <b>{net:g}৳</b>\n"
@@ -1431,14 +1446,12 @@ def _handle_message(msg):
         data = get_file_bytes(msg["document"]["file_id"])
         if data:
             try:
-                json.loads(data.decode("utf-8"))
-                with db_lock:
-                    with open(DB_FILE, "wb") as f: f.write(data)
-                    with open(DB_BACKUP, "wb") as f: f.write(data)
-                load_db()
-                user_states[chat_id] = "main"
-                send_message(chat_id, f"{PEM['ok']} <b>Database সফলভাবে রিস্টোর হয়েছে!</b>\nমোট ইউজার: <b>{len(users)} জন</b>\nমোট কাজ: <b>{len(submissions)} টি</b>", reply_markup=getMainMenu(chat_id), auto=False)
-                return
+                parsed = json.loads(data.decode("utf-8"))
+                if _apply_loaded_data(parsed):
+                    save_db(sync_fb=True)
+                    user_states[chat_id] = "main"
+                    send_message(chat_id, f"{PEM['ok']} <b>Database সফলভাবে রিস্টোর ও Firebase-এ সেভ হয়েছে!</b>\nমোট ইউজার: <b>{len(users)} জন</b>\nমোট কাজ: <b>{len(submissions)} টি</b>", reply_markup=getMainMenu(chat_id), auto=False)
+                    return
             except Exception as e:
                 send_message(chat_id, f"{PEM['no']} ভুল বা নষ্ট JSON ফাইল: {e}", reply_markup=getCancelMenu()); return
         send_message(chat_id, f"{PEM['no']} ফাইল ডাউনলোড করা যায়নি।", reply_markup=getCancelMenu()); return
@@ -1807,7 +1820,7 @@ def _handle_message(msg):
         send_message(chat_id, "▶️ <b>টিউটোরিয়াল ভিডিও নির্বাচন করুন:</b>", reply_markup={"inline_keyboard": rows} if rows else None)
     elif is_btn(text, "admin_panel") and is_admin(chat_id):
         ADMIN_MODE[chat_id] = "home"
-        send_message(chat_id, f"{PEM['admin']} <b>Admin Panel</b>\n🆔 Admin ID: <code>{chat_id}</code>\n👥 মোট ইউজার: <b>{len(users)} জন</b>", reply_markup=getAdminReplyMenu(chat_id), auto=False)
+        send_message(chat_id, f"{PEM['admin']} <b>Admin Panel</b>\n🆔 Admin ID: <code>{chat_id}</code>\n👥 মোট ইউজার: <b>{len(users)} জন</b>\n🔥 স্টোরেজ: <b>Firebase Realtime DB</b>", reply_markup=getAdminReplyMenu(chat_id), auto=False)
     elif is_task(text, "tw_task"): start_task(chat_id, "tw")
     elif is_task(text, "ig_task"): start_task(chat_id, "ig")
     elif is_task(text, "fb_task"): start_task(chat_id, "fb")
@@ -2098,7 +2111,9 @@ def _handle_callback(call):
         if msg_id: edit_message(chat_id, msg_id, t, reply_markup=kb)
         else: send_message(chat_id, t, reply_markup=kb, auto=False)
         answer_callback(call["id"], "রিসেট!", show_alert=True)
-    elif data == "admin_download_db": send_document(chat_id, DB_FILE); answer_callback(call["id"])
+    elif data == "admin_download_db":
+        _write_local_files()
+        send_document(chat_id, DB_FILE); answer_callback(call["id"])
     elif data == "admin_upload_db": send_message(chat_id, "database.json পাঠান:"); user_states[chat_id] = "admin_awaiting_db"; answer_callback(call["id"])
     elif data == "owner_manage_admins":
         if str(chat_id) != str(ADMIN_ID): answer_callback(call["id"], "শুধুমাত্র মেইন অ্যাডমিন!", show_alert=True); return
@@ -2121,11 +2136,7 @@ def _handle_callback(call):
     else: answer_callback(call["id"])
 
 def auto_backup_check():
-    now = time.time()
-    if now - admin_settings.get("last_backup", 0) >= 86400 and os.path.exists(DB_FILE):
-        send_document(ADMIN_ID, DB_FILE)
-        admin_settings["last_backup"] = now; save_db()
-    push_cloud_backup()
+    return
 
 def main():
     global bot_username, bot_id
@@ -2144,7 +2155,6 @@ def main():
     while True:
         try:
             sync_daily_leaderboard(force_save=True)
-            auto_backup_check()
             params = {"timeout": 30}
             if offset is not None:
                 params["offset"] = offset
