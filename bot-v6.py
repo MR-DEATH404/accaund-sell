@@ -267,14 +267,12 @@ def try_restore_from_cloud():
     return False
 
 def load_db():
-    # 1. প্রথমে Firebase থেকে সর্বশেষ ডেটা লোড করার চেষ্টা করবে
     if try_restore_from_cloud():
         sync_daily_leaderboard()
         _write_local_files()
         print(f"DB loaded from Firebase | Users: {len(users)} | Submissions: {len(submissions)}")
         return
 
-    # 2. Firebase খালি বা অফলাইন থাকলে লোকাল ফাইল চেক করবে
     for path in (DB_FILE, DB_BACKUP):
         if os.path.exists(path):
             try:
@@ -475,11 +473,11 @@ def send_document_bytes(chat_id, data, filename, caption=""):
     except Exception:
         return {}
 
-def edit_message(chat_id, message_id, text, reply_markup=None, parse_mode="HTML"):
+def edit_message(chat_id, message_id, text, reply_markup=None, parse_mode="HTML", auto=True):
     if message_id is None:
-        return send_message(chat_id, text, reply_markup=reply_markup, parse_mode=parse_mode)
+        return send_message(chat_id, text, reply_markup=reply_markup, parse_mode=parse_mode, auto=auto)
     if parse_mode == "HTML":
-        text = prep_text(text)
+        text = prep_text(text, auto=auto)
     payload = {"chat_id": chat_id, "message_id": message_id, "text": text, "parse_mode": parse_mode, "disable_web_page_preview": True}
     if reply_markup:
         payload["reply_markup"] = reply_markup
@@ -718,6 +716,14 @@ def sub_ident(s):
     return str(s.get("accUsername") or s.get("userSubmission", "")).strip()
 
 def pending_subs(p): return [s for s in submissions if s.get("status") == "pending" and s.get("platform") == CP[p][1]]
+
+def _short_cookies(cookies, limit=3400):
+    c = str(cookies or "").strip()
+    if not c:
+        return "-"
+    if len(c) <= limit:
+        return c
+    return c[:limit] + f"... (বাকি অংশ নিচের মেসেজে/ফাইলে আছে, মোট {len(c)} chars)"
 
 def build_pending_sheet(p, subs, file_prefix=None):
     if p == "fb":
@@ -2004,18 +2010,70 @@ def _handle_callback(call):
     elif data.startswith("cp_urev:"):
         _, p, uid_str, idx_str = data.split(":"); uid, idx = int(uid_str), int(idx_str)
         u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
-        if not u_subs: edit_message(chat_id, msg_id, "✅ রিভিউ শেষ!", reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]}); answer_callback(call["id"]); return
+        if not u_subs:
+            edit_message(chat_id, msg_id, "✅ রিভিউ শেষ!", reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]})
+            answer_callback(call["id"]); return
+
         drafts = user_temp_data.setdefault(chat_id, {}).setdefault(f"draft_{p}_{uid}", {})
-        idx = max(0, min(idx, len(u_subs) - 1)); s_ = u_subs[idx]
-        txt = f"🔍 ({idx+1}/{len(u_subs)}) <code>{html.escape(sub_ident(s_))}</code>\nমার্ক: <b>{drafts.get(s_['id'], 'pending')}</b>"
-        rows = [[ib("✅ Approve মার্ক", f"cp_uact:{p}:{uid}:{s_['id']}:accept:{idx}"), ib("❌ Reject মার্ক", f"cp_uact:{p}:{uid}:{s_['id']}:reject:{idx}")]]
+        idx = max(0, min(idx, len(u_subs) - 1))
+        s_ = u_subs[idx]
+
+        tg_un, tg_fn = _u_label(uid)
+        pw = html.escape(str(s_.get("password") or task_password(p)))
+        key = str(s_.get("key") or "").strip()
+        cookies = str(s_.get("cookies") or "").strip()
+        uid_fb = str(s_.get("uid") or "").strip()
+        acc_un = str(s_.get("accUsername") or s_.get("userSubmission") or "").strip()
+        reward = float(s_.get("reward") or 0)
+        mark = drafts.get(s_["id"], "pending")
+
+        lines = [
+            f"🔍 <b>({idx+1}/{len(u_subs)}) {html.escape(CP[p][0])}</b>",
+            f"👤 {html.escape(tg_fn)} ({html.escape(tg_un)}) | <code>{uid}</code>",
+            "━━━━━━━━━━━━━━━━━━━━",
+        ]
+        if p == "fb":
+            lines.append(f"🆔 UID: <code>{html.escape(uid_fb or '-')}</code>")
+            lines.append(f"🔑 Password: <code>{pw}</code>")
+            cookie_preview = _short_cookies(cookies, limit=3400)
+            lines.append(f"🍪 Cookies:\n<code>{html.escape(cookie_preview)}</code>")
+        else:
+            lines.append(f"🏷 Username: <code>{html.escape(acc_un or '-')}</code>")
+            lines.append(f"🔑 Password: <code>{pw}</code>")
+            if key:
+                live, _ = totp_codes(key)
+                otp_txt = f" (Live: <code>{live}</code>)" if live else ""
+                lines.append(f"🔐 2FA Key: <code>{html.escape(key)}</code>{otp_txt}")
+            if p == "tw":
+                cookie_preview = _short_cookies(cookies, limit=3400)
+                lines.append(f"🍪 Cookies:\n<code>{html.escape(cookie_preview)}</code>")
+
+        lines.append("━━━━━━━━━━━━━━━━━━━━")
+        lines.append(f"💰 Reward: <b>৳{reward:.2f}</b> | মার্ক: <b>{mark}</b>")
+        txt = "\n".join(lines)
+
+        rows = [[
+            ib("✅ Approve মার্ক", f"cp_uact:{p}:{uid}:{s_['id']}:accept:{idx}"),
+            ib("❌ Reject মার্ক", f"cp_uact:{p}:{uid}:{s_['id']}:reject:{idx}")
+        ]]
         nav = []
         if idx > 0: nav.append(ib("⬅️ আগেরটি", f"cp_urev:{p}:{uid}:{idx-1}"))
         if idx < len(u_subs) - 1: nav.append(ib("পরেরটি ➡️", f"cp_urev:{p}:{uid}:{idx+1}"))
         if nav: rows.append(nav)
         if drafts: rows.append([ib("🚀 Final Submit", f"cp_ufin:{p}:{uid}")])
         rows.append([ib("🔙 Back", f"cp_udl:{p}:{uid}")])
-        edit_message(chat_id, msg_id, txt, reply_markup={"inline_keyboard": rows}); answer_callback(call["id"])
+
+        edited = edit_message(chat_id, msg_id, txt, reply_markup={"inline_keyboard": rows}, auto=False)
+        if not edited.get("ok"):
+            send_message(chat_id, txt, reply_markup={"inline_keyboard": rows}, auto=False)
+
+        if p in ("fb", "tw") and len(cookies) > 3400:
+            rem = cookies[3400:]
+            for i in range(0, len(rem), 3500):
+                chunk = rem[i:i + 3500]
+                send_message(chat_id, f"🍪 <b>Cookies (cont.):</b>\n<code>{html.escape(chunk)}</code>", auto=False)
+
+        answer_callback(call["id"]); return
     elif data.startswith("cp_uact:"):
         _, p, uid_str, sid, act, idx_str = data.split(":"); uid, idx = int(uid_str), int(idx_str)
         drafts = user_temp_data.setdefault(chat_id, {}).setdefault(f"draft_{p}_{uid}", {})
