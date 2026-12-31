@@ -813,7 +813,7 @@ def sheet_tokens(rows):
                         toks.add(part)
     return toks
 
-def apply_review(p, action, matched, reason=""):
+def apply_review(p, action, matched, reason="", reasons=None):
     ok = action == "accept"; name, em = TASK_NAME[p], PEM[p]; done, totals, pct_list = [], {}, []
     for s_ in matched:
         ident, uid = sub_ident(s_), s_["userId"]
@@ -837,11 +837,12 @@ def apply_review(p, action, matched, reason=""):
             ), auto=False)
         else:
             s_["status"] = "rejected"
-            if reason:
-                s_["reject_reason"] = reason
+            r_item = (reasons or {}).get(s_["id"], reason)
+            if r_item:
+                s_["reject_reason"] = r_item
             done.append((ident, uid, 0))
             short_name = "Twitter 2FA" if p == "tw" else name
-            reason_txt = f"\n📝 কারণ: <b>{html.escape(reason)}</b>" if reason else ""
+            reason_txt = f"\n📝 কারণ: <b>{html.escape(r_item)}</b>" if r_item else ""
             send_message(uid, (
                 f"{PEM['no']} আপনার একটি {em} {short_name} কাজ (<code>{ident}</code>) <b>রিজেক্ট</b> করা হয়েছে।{reason_txt}\n"
                 f"কোনো ভুল মনে হলে সাপোর্টে জানান।"
@@ -1679,6 +1680,27 @@ def _handle_message(msg):
         else: users[uid]["balance"] = max(0.0, users[uid]["balance"] - amt); send_message(uid, f"{PEM['warn']} অ্যাডমিন ৳{amt:g} কেটে নিয়েছেন।")
         save_db(); user_states[chat_id] = "main"; send_message(chat_id, f"{PEM['ok']} সম্পন্ন!", reply_markup=getMainMenu(chat_id)); return
 
+    elif state.startswith("admin_draft_rej_reason:"):
+        _, p, uid_str, sid, idx_str = state.split(":")
+        uid, idx = int(uid_str), int(idx_str)
+        reason = "" if text.strip().lower() == "skip" else text.strip()
+        drafts = user_temp_data.setdefault(chat_id, {}).setdefault(f"draft_{p}_{uid}", {})
+        reasons = user_temp_data.setdefault(chat_id, {}).setdefault(f"draft_reasons_{p}_{uid}", {})
+        drafts[sid] = "reject"
+        if reason:
+            reasons[sid] = reason
+        else:
+            reasons.pop(sid, None)
+        user_states[chat_id] = "main"
+        u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
+        next_idx = idx + 1 if idx + 1 < len(u_subs) else idx
+        _handle_callback({
+            "id": None,
+            "data": f"cp_urev:{p}:{uid}:{next_idx}",
+            "message": {"chat": {"id": chat_id}, "message_id": None}
+        })
+        return
+
     elif state.startswith("admin_rj_all_reason:"):
         p = state.split(":")[1]; reason = "" if text.strip().lower() == "skip" else text.strip()
         done = apply_review(p, "reject", pending_subs(p), reason=reason); user_states[chat_id] = "main"
@@ -2015,6 +2037,7 @@ def _handle_callback(call):
             answer_callback(call["id"]); return
 
         drafts = user_temp_data.setdefault(chat_id, {}).setdefault(f"draft_{p}_{uid}", {})
+        reasons = user_temp_data.setdefault(chat_id, {}).setdefault(f"draft_reasons_{p}_{uid}", {})
         idx = max(0, min(idx, len(u_subs) - 1))
         s_ = u_subs[idx]
 
@@ -2026,6 +2049,7 @@ def _handle_callback(call):
         acc_un = str(s_.get("accUsername") or s_.get("userSubmission") or "").strip()
         reward = float(s_.get("reward") or 0)
         mark = drafts.get(s_["id"], "pending")
+        r_mark = reasons.get(s_["id"], "")
 
         lines = [
             f"🔍 <b>({idx+1}/{len(u_subs)}) {html.escape(CP[p][0])}</b>",
@@ -2049,13 +2073,16 @@ def _handle_callback(call):
                 lines.append(f"🍪 Cookies:\n<code>{html.escape(cookie_preview)}</code>")
 
         lines.append("━━━━━━━━━━━━━━━━━━━━")
-        lines.append(f"💰 Reward: <b>৳{reward:.2f}</b> | মার্ক: <b>{mark}</b>")
+        r_line = f"\n📝 রিজেক্ট কারণ: <i>{html.escape(r_mark)}</i>" if (mark == "reject" and r_mark) else ""
+        lines.append(f"💰 Reward: <b>৳{reward:.2f}</b> | মার্ক: <b>{mark}</b>{r_line}")
         txt = "\n".join(lines)
 
         rows = [[
             ib("✅ Approve মার্ক", f"cp_uact:{p}:{uid}:{s_['id']}:accept:{idx}"),
             ib("❌ Reject মার্ক", f"cp_uact:{p}:{uid}:{s_['id']}:reject:{idx}")
         ]]
+        if mark == "reject":
+            rows.append([ib("✏️ কারণ বদলান", f"cp_uredit:{p}:{uid}:{s_['id']}:{idx}")])
         nav = []
         if idx > 0: nav.append(ib("⬅️ আগেরটি", f"cp_urev:{p}:{uid}:{idx-1}"))
         if idx < len(u_subs) - 1: nav.append(ib("পরেরটি ➡️", f"cp_urev:{p}:{uid}:{idx+1}"))
@@ -2074,20 +2101,38 @@ def _handle_callback(call):
                 send_message(chat_id, f"🍪 <b>Cookies (cont.):</b>\n<code>{html.escape(chunk)}</code>", auto=False)
 
         answer_callback(call["id"]); return
+    elif data.startswith("cp_uredit:"):
+        _, p, uid_str, sid, idx_str = data.split(":")
+        user_states[chat_id] = f"admin_draft_rej_reason:{p}:{uid_str}:{sid}:{idx_str}"
+        send_message(chat_id, "✍️ নতুন রিজেক্ট কারণ লিখুন (বা <code>skip</code>):", reply_markup=getCancelMenu(), auto=False)
+        answer_callback(call["id"]); return
     elif data.startswith("cp_uact:"):
         _, p, uid_str, sid, act, idx_str = data.split(":"); uid, idx = int(uid_str), int(idx_str)
         drafts = user_temp_data.setdefault(chat_id, {}).setdefault(f"draft_{p}_{uid}", {})
-        if drafts.get(sid) == act: drafts.pop(sid, None)
-        else: drafts[sid] = act
+        reasons = user_temp_data.setdefault(chat_id, {}).setdefault(f"draft_reasons_{p}_{uid}", {})
+        if act == "reject":
+            if drafts.get(sid) == "reject":
+                drafts.pop(sid, None)
+                reasons.pop(sid, None)
+                call["data"] = f"cp_urev:{p}:{uid}:{idx}"; _handle_callback(call); return
+            user_states[chat_id] = f"admin_draft_rej_reason:{p}:{uid}:{sid}:{idx}"
+            send_message(chat_id, "✍️ এই অ্যাকাউন্টটি কেন রিজেক্ট করছেন তার কারণ লিখুন (বা <code>skip</code>):", reply_markup=getCancelMenu(), auto=False)
+            answer_callback(call["id"]); return
+        if drafts.get(sid) == act:
+            drafts.pop(sid, None)
+        else:
+            drafts[sid] = act
+            reasons.pop(sid, None)
         call["data"] = f"cp_urev:{p}:{uid}:{idx}"; _handle_callback(call); return
     elif data.startswith("cp_ufin:"):
         _, p, uid_str = data.split(":"); uid = int(uid_str)
         drafts = user_temp_data.get(chat_id, {}).pop(f"draft_{p}_{uid}", {})
+        reasons = user_temp_data.get(chat_id, {}).pop(f"draft_reasons_{p}_{uid}", {})
         u_subs = [s_ for s_ in pending_subs(p) if s_["userId"] == uid]
         app_list = [s_ for s_ in u_subs if drafts.get(s_["id"]) == "accept"]
         rej_list = [s_ for s_ in u_subs if drafts.get(s_["id"]) == "reject"]
         if app_list: apply_review(p, "accept", app_list)
-        if rej_list: apply_review(p, "reject", rej_list)
+        if rej_list: apply_review(p, "reject", rej_list, reasons=reasons)
         edit_message(chat_id, msg_id, f"✅ Approved: {len(app_list)} | Rejected: {len(rej_list)}", reply_markup={"inline_keyboard": [[ib("🔙 Back", f"cp_u:{p}")]]}); answer_callback(call["id"], "সম্পন্ন!")
     elif data.startswith("cp_usel:"):
         _, p, uid_str, toggle_sid = data.split(":"); uid = int(uid_str)
